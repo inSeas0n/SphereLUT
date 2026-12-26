@@ -1,0 +1,32 @@
+{
+  "ok": true,
+  "model_key": "qwen25_7b",
+  "hf_id": "Qwen/Qwen2.5-7B-Instruct",
+  "loaded_source": "hf_bf16",
+  "has_qk_norm": false,
+  "slm_sha256_prefix": "f3a0acb772b0c78351df88290d1833b0",
+  "profile": {
+    "profile_id": 1,
+    "profile_name": "ezlattice2_64B",
+    "k_bytes": 31,
+    "v_bytes": 33,
+    "total_bytes": 64,
+    "fp16_bytes": 512,
+    "compression_vs_fp16": 8.0,
+    "effective_bpd": 2.0
+  },
+  "ezkv_file": {
+    "path": "results\\v2_3\\qwen25_7b.ezkv",
+    "bytes": 65168,
+    "sha256": "77d7cdb180d8e023f23e6416c43b84da076fba31e26d42d1c15c182576b2a5e4",
+    "profile_id": 1
+  },
+  "spectral_diagnostics": {
+    "n_calib_tokens": 4096,
+    "median_max_min_pair_var_ratio": 15.2507,
+    "mean_max_min_pair_var_ratio": 22.4344,
+    "mean_top8_pair_energy_share": 0.32889,
+    "mean_mu_k_l2_norm": 36.89086
+  },
+  "elapsed_sec": 17.24
+}

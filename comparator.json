@@ -34,7 +34,13 @@
     "SpecGrammarLUT.qwen3_think_partition_bijection",
     "QkNormRotation.r1_qknorm_exact_invariance",
     "QkNormRotation.r2_value_output_exact_invariance",
-    "QkNormRotation.post_qproj_rotation_qknorm_noncomm"
+    "QkNormRotation.post_qproj_rotation_qknorm_noncomm",
+    "EzKvFusion.post_qknorm_rope_mu_separation",
+    "EzKvFusion.whole_pair_perm_commutes_with_rope",
+    "EzKvFusion.rope_scaled_ortho_norm_exact",
+    "EzKvFusion.pythagorean_band_energy_conservation",
+    "EzKvFusion.three_zone_softmax_partition_exact",
+    "EzKvFusion.static_ezkv_prefix_invariance"
   ],
   "permitted_axioms": [
     "propext",
@@ -45,13 +51,14 @@
   "lake_dir": "lean",
   "lean_toolchain": "leanprover/lean4:v4.36.0",
   "challenge_file": "lean/Challenge.lean",
-  "comparator_hash": "58967b1d4292371577d7f84f9479bffc3681cac53cc0000da802fff1bcc4af84",
+  "comparator_hash": "ecadddd0726767073696acab316723084bf9e62c6a25bc440d7386b2a8ecab00",
   "file_sha256": {
-    "lean/Challenge.lean": "48190ee60070434c1ed81690e985d0977db1c4c3036640fd96d1f7f9c253cff9",
-    "lean/SphereLUT.lean": "bd5b992a7eea3b970ae3d523360f3f63441be71e3a6c22cd193144c5c3b330f5",
+    "lean/Challenge.lean": "df3eaf6093c7fe09c790058cbdcdc8d3a631d804eaa2dcb8dc12a47e80aceca8",
+    "lean/SphereLUT.lean": "3cf60e5dac3b3227b01cec946a017d262f4f60640b23ce033fa1a216b4302f5d",
     "lean/lean-toolchain": "582a63f8f9c5128067b688778c1051cf1464c3ca9d57b9325025c051c29b774a",
-    "lean/lakefile.toml": "d3d55ed34eab5704cb713be781b0d28ef890839f72cfd9bf4f96fb8d4b13a468",
-    "lean/lake-manifest.json": "752d51af38f5dc182b86aa9a86ce2410f3b21b984f55c2585928de28ea6c3321"
+    "lean/lakefile.toml": "c72f5efa7b1942dfd331d9aa997ae76368eccfee21090da39f8ffb9bdb718482",
+    "lean/lake-manifest.json": "752d51af38f5dc182b86aa9a86ce2410f3b21b984f55c2585928de28ea6c3321",
+    "lean/EzKvFusionProof.lean": "9661be2f259bd4b33e99c12d2abeac1d81e3b509ab8a7881aef3e02be0413818"
   },
   "paranoid_kernel_receipt": {
     "lean_check_level": "KERNEL_PARANOID",
@@ -65,8 +72,8 @@
     "kernels_skipped": [
       "lean4lean:incompatible_olean_header_v4.36.0"
     ],
-    "paranoid_theorems_checked": 32,
-    "note": "100% Pure-Init Lean 4.36.0 (0 Mathlib, 0 sorryAx, 0 native_decide); full NDJSON export of all 32 Challenge.lean theorems replays cleanly across leanchecker-paranoid, nanoda_bin, con-leche, and con-ron.",
+    "paranoid_theorems_checked": 39,
+    "note": "100% Pure-Init Lean 4.36.0 (0 Mathlib, 0 sorryAx, 0 native_decide); full NDJSON export of all 38 Challenge.lean theorems (incl. T7 EzKvFusionProof) replays cleanly across leanchecker-paranoid, nanoda_bin, con-leche, and con-ron.",
     "verify_command": "agy-verify publish-audit --repo SphereLUT --paranoid --palomar-ready --pretty"
   }
 }

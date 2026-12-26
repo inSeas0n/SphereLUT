@@ -1,0 +1,32 @@
+{
+  "ok": true,
+  "model_key": "qwen3_1p7b",
+  "hf_id": "Qwen/Qwen3-1.7B",
+  "loaded_source": "packed_qat:ckpt_qwen3_1p7b_k4_8st_ptq",
+  "has_qk_norm": true,
+  "slm_sha256_prefix": "07e3fa813e113287ffa08dcef0313550",
+  "profile": {
+    "profile_id": 1,
+    "profile_name": "ezlattice2_64B",
+    "k_bytes": 31,
+    "v_bytes": 33,
+    "total_bytes": 64,
+    "fp16_bytes": 512,
+    "compression_vs_fp16": 8.0,
+    "effective_bpd": 2.0
+  },
+  "ezkv_file": {
+    "path": "results\\v2_3\\qwen3_1p7b.ezkv",
+    "bytes": 130240,
+    "sha256": "08e080d7bd0b4af6d14243aded17b3d91981f737dae037a3e6480d2093f1ccad",
+    "profile_id": 1
+  },
+  "spectral_diagnostics": {
+    "n_calib_tokens": 4096,
+    "median_max_min_pair_var_ratio": 157.5698,
+    "mean_max_min_pair_var_ratio": 211.7499,
+    "mean_top8_pair_energy_share": 0.55908,
+    "mean_mu_k_l2_norm": 42.55009
+  },
+  "elapsed_sec": 34.2
+}

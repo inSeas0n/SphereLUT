@@ -7,12 +7,13 @@ import SphereLUT
 convention (Pure `Init`-only Lean 4.36.0, `0` Mathlib):
 - Each definitional `example` shows by `rfl` or `Iff.rfl` how every core definition and predicate
   used by the main theorems unfolds into primitive Lean `Init` types (`Nat`, `Int`, `Bool`, `List`).
-- Each theorem `example` restates all 32 core paper theorems across `DualBentK4Proof` (6 theorems),
-  `RmsRescalingProof` (5 theorems), `SpecGrammarProof` (18 theorems covering T1–T5b and T6b), and
-  `QkNormRotationProof` (3 theorems covering T6a) with their full un-abbreviated types.
+- Each theorem `example` restates all 38 core paper theorems across `DualBentK4Proof` (6 theorems),
+  `RmsRescalingProof` (5 theorems), `SpecGrammarProof` (18 theorems covering T1–T5b and T6b),
+  `QkNormRotationProof` (3 theorems covering T6a), and `EzKvFusionProof` (6 theorems covering T7a–T7c)
+  with their full un-abbreviated types.
 - Every `#guard_msgs` block pins the exact live axiom footprint of its audited theorem strictly
-  within standard Lean core axioms (`⊆ {propext, Classical.choice, Quot.sound}`; `14/32` strictly
-  `⊆ {propext, Quot.sound}`, `2/32` zero-axiom, `0` `sorryAx`, `0` `Lean.ofReduceBool`,
+  within standard Lean core axioms (`⊆ {propext, Classical.choice, Quot.sound}`; `20/38` strictly
+  `⊆ {propext, Quot.sound}`, `3/38` zero-axiom, `0` `sorryAx`, `0` `Lean.ofReduceBool`,
   `0` `Lean.trustCompiler`, `0` custom axioms).
 -/
 
@@ -20,6 +21,7 @@ open DualBentK4
 open RmsRescaling
 open SpecGrammarLUT
 open QkNormRotation
+open EzKvFusion
 
 namespace SphereLUT.Challenge
 
@@ -700,5 +702,83 @@ example :
 /-- info: 'QkNormRotation.post_qproj_rotation_qknorm_noncomm' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs (whitespace := lax) in
 #print axioms QkNormRotation.post_qproj_rotation_qknorm_noncomm
+
+/-! ## Theorem Family T7 (`EzKvFusionProof`: 6 Theorems, Strictly `<= {propext, Quot.sound}`) -/
+
+example (p : Nat) (qA qB γA γB kA kB μA μB c s : Nat → Int) :
+    EzKvFusion.pairDot p qA qB
+      (EzKvFusion.ropeA c s (EzKvFusion.diagMul γA kA) (EzKvFusion.diagMul γB kB))
+      (EzKvFusion.ropeB c s (EzKvFusion.diagMul γA kA) (EzKvFusion.diagMul γB kB))
+    = EzKvFusion.pairDot p qA qB
+        (EzKvFusion.ropeA c s (EzKvFusion.vecSub (EzKvFusion.diagMul γA kA) μA) (EzKvFusion.vecSub (EzKvFusion.diagMul γB kB) μB))
+        (EzKvFusion.ropeB c s (EzKvFusion.vecSub (EzKvFusion.diagMul γA kA) μA) (EzKvFusion.vecSub (EzKvFusion.diagMul γB kB) μB))
+      + EzKvFusion.pairDot p (EzKvFusion.ropeTransA c s qA qB) (EzKvFusion.ropeTransB c s qA qB) μA μB :=
+  EzKvFusion.post_qknorm_rope_mu_separation p qA qB γA γB kA kB μA μB c s
+
+example (π : Nat → Nat) (c s xA xB : Nat → Int) (j : Nat) :
+    EzKvFusion.ropeA (EzKvFusion.reindex π c) (EzKvFusion.reindex π s) (EzKvFusion.reindex π xA) (EzKvFusion.reindex π xB) j
+      = EzKvFusion.reindex π (EzKvFusion.ropeA c s xA xB) j
+    ∧ EzKvFusion.ropeB (EzKvFusion.reindex π c) (EzKvFusion.reindex π s) (EzKvFusion.reindex π xA) (EzKvFusion.reindex π xB) j
+      = EzKvFusion.reindex π (EzKvFusion.ropeB c s xA xB) j :=
+  EzKvFusion.whole_pair_perm_commutes_with_rope π c s xA xB j
+
+example (p : Nat) (S : Int) (c s xA xB : Nat → Int)
+    (h_ortho : ∀ j, j < p → c j * c j + s j * s j = S) :
+    EzKvFusion.pairSqNorm p (EzKvFusion.ropeA c s xA xB) (EzKvFusion.ropeB c s xA xB)
+      = S * EzKvFusion.pairSqNorm p xA xB :=
+  EzKvFusion.rope_scaled_ortho_norm_exact p S c s xA xB h_ortho
+
+example (p r : Nat) (xA xB : Nat → Int) (hr : r ≤ p) :
+    EzKvFusion.pairSqNorm p xA xB
+    = EzKvFusion.pairSqNorm r xA xB
+      + EzKvFusion.sumN (fun t => xA (r + t) * xA (r + t) + xB (r + t) * xB (r + t)) (p - r) :=
+  EzKvFusion.pythagorean_band_energy_conservation p r xA xB hr
+
+example (s0 s1 s2 : Nat) (w v : Nat → Int) (h01 : s0 ≤ s1) (h12 : s1 ≤ s2) :
+    EzKvFusion.sumN (fun t => w t * v t) s2
+      = EzKvFusion.sumN (fun t => w t * v t) s0
+        + EzKvFusion.sumN (fun t => w (s0 + t) * v (s0 + t)) (s1 - s0)
+        + EzKvFusion.sumN (fun t => w (s1 + t) * v (s1 + t)) (s2 - s1)
+    ∧ EzKvFusion.sumN w s2
+      = EzKvFusion.sumN w s0
+        + EzKvFusion.sumN (fun t => w (s0 + t)) (s1 - s0)
+        + EzKvFusion.sumN (fun t => w (s1 + t)) (s2 - s1) :=
+  EzKvFusion.three_zone_softmax_partition_exact s0 s1 s2 w v h01 h12
+
+example (π : Nat → Nat) (c s γA γB μA μB kA1 kB1 kA2 kB2 : Nat → Int)
+    (j : Nat)
+    (hA : kA1 (π j) = kA2 (π j))
+    (hB : kB1 (π j) = kB2 (π j)) :
+    EzKvFusion.staticResidKeyA π c s γA γB kA1 kB1 μA μB j = EzKvFusion.staticResidKeyA π c s γA γB kA2 kB2 μA μB j
+    ∧ EzKvFusion.staticResidKeyB π c s γA γB kA1 kB1 μA μB j = EzKvFusion.staticResidKeyB π c s γA γB kA2 kB2 μA μB j :=
+  EzKvFusion.static_ezkv_prefix_invariance π c s γA γB μA μB kA1 kB1 kA2 kB2 j hA hB
+
+/-- info: 'EzKvFusion.post_qknorm_rope_mu_separation' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms EzKvFusion.post_qknorm_rope_mu_separation
+
+/-- info: 'EzKvFusion.whole_pair_perm_commutes_with_rope' does not depend on any axioms -/
+#guard_msgs (whitespace := lax) in
+#print axioms EzKvFusion.whole_pair_perm_commutes_with_rope
+
+/-- info: 'EzKvFusion.rope_scaled_ortho_norm_exact' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms EzKvFusion.rope_scaled_ortho_norm_exact
+
+/-- info: 'EzKvFusion.pythagorean_band_energy_conservation' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms EzKvFusion.pythagorean_band_energy_conservation
+
+/-- info: 'EzKvFusion.three_zone_softmax_partition_exact' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms EzKvFusion.three_zone_softmax_partition_exact
+
+/-- info: 'EzKvFusion.static_ezkv_prefix_invariance' depends on axioms: [propext] -/
+#guard_msgs (whitespace := lax) in
+#print axioms EzKvFusion.static_ezkv_prefix_invariance
+
+/-- info: 'EzKvFusion.non_vacuity_ezkv_witness' does not depend on any axioms -/
+#guard_msgs (whitespace := lax) in
+#print axioms EzKvFusion.non_vacuity_ezkv_witness
 
 end SphereLUT.Challenge

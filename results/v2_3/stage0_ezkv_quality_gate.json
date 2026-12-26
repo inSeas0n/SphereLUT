@@ -1,0 +1,500 @@
+{
+  "ok": true,
+  "schema_version": "spherelut_v23_stage0_ezkv_gate.v1",
+  "generated_utc": "2026-12-26T11:17:41.724739+00:00",
+  "ollama_size_vram_bytes": 0,
+  "gpu_name": "NVIDIA GeForce RTX 4070 Ti SUPER",
+  "recommended_profile": "ezlattice2_64B",
+  "models": {
+    "qwen3_1p7b": {
+      "model_key": "qwen3_1p7b",
+      "hf_id": "Qwen/Qwen3-1.7B",
+      "loaded_source": "packed_qat:ckpt_qwen3_1p7b_k4_8st_ptq",
+      "ezkv_path": "C:\\Antigravity\\SphereLUT\\results\\v2_3\\qwen3_1p7b.ezkv",
+      "sink_tokens": 4,
+      "recency_tokens": 64,
+      "profiles": {
+        "ezlattice2": {
+          "profile_id": 1,
+          "profile_name": "ezlattice2_64B",
+          "k_bytes": 31,
+          "v_bytes": 33,
+          "total_bytes": 64,
+          "fp16_bytes": 512,
+          "compression_vs_fp16": 8.0,
+          "effective_bpd": 2.0
+        },
+        "ezlattice3": {
+          "profile_id": 2,
+          "profile_name": "ezlattice3_96B",
+          "k_bytes": 46,
+          "v_bytes": 50,
+          "total_bytes": 96,
+          "fp16_bytes": 512,
+          "compression_vs_fp16": 5.3333,
+          "effective_bpd": 3.0
+        }
+      },
+      "wt2_fidelity": {
+        "fp16": {
+          "seq_len": 2048,
+          "mean_nll": 2.44451,
+          "ppl": 11.5249
+        },
+        "kvhist20": {
+          "seq_len": 2048,
+          "mean_nll": 8.19114,
+          "ppl": 3608.8341,
+          "last_logit_cosine": 0.814284,
+          "kl_fp16_to_mode": 2.147046
+        },
+        "ezlattice2": {
+          "seq_len": 2048,
+          "mean_nll": 2.67538,
+          "ppl": 14.5178,
+          "last_logit_cosine": 0.987163,
+          "kl_fp16_to_mode": 0.049326
+        }
+      },
+      "niah": {
+        "fp16": {
+          "ctx_len": 8192,
+          "passed": 4,
+          "total": 4,
+          "accuracy": 1.0,
+          "rows": [
+            {
+              "depth": 0.1,
+              "passkey": "739142",
+              "ok": true,
+              "output": "739142"
+            },
+            {
+              "depth": 0.35,
+              "passkey": "582904",
+              "ok": true,
+              "output": "582904"
+            },
+            {
+              "depth": 0.65,
+              "passkey": "416827",
+              "ok": true,
+              "output": "416827"
+            },
+            {
+              "depth": 0.9,
+              "passkey": "903518",
+              "ok": true,
+              "output": "903518"
+            }
+          ]
+        },
+        "kvhist20": {
+          "ctx_len": 8192,
+          "passed": 0,
+          "total": 4,
+          "accuracy": 0.0,
+          "rows": [
+            {
+              "depth": 0.1,
+              "passkey": "739142",
+              "ok": false,
+              "output": ". . . . . . . . . ."
+            },
+            {
+              "depth": 0.35,
+              "passkey": "582904",
+              "ok": false,
+              "output": ". . . . . . . . . ."
+            },
+            {
+              "depth": 0.65,
+              "passkey": "416827",
+              "ok": false,
+              "output": "the world . . . . . . ."
+            },
+            {
+              "depth": 0.9,
+              "passkey": "903518",
+              "ok": false,
+              "output": ". . . . . . . . . ."
+            }
+          ]
+        },
+        "ezlattice2": {
+          "ctx_len": 8192,
+          "passed": 4,
+          "total": 4,
+          "accuracy": 1.0,
+          "rows": [
+            {
+              "depth": 0.1,
+              "passkey": "739142",
+              "ok": true,
+              "output": "739142"
+            },
+            {
+              "depth": 0.35,
+              "passkey": "582904",
+              "ok": true,
+              "output": "582904"
+            },
+            {
+              "depth": 0.65,
+              "passkey": "416827",
+              "ok": true,
+              "output": "416827"
+            },
+            {
+              "depth": 0.9,
+              "passkey": "903518",
+              "ok": true,
+              "output": "903518"
+            }
+          ]
+        }
+      },
+      "gsm8k": {
+        "fp16": {
+          "correct": 9,
+          "total": 24,
+          "accuracy": 0.375,
+          "wilson_95_ci": [
+            0.21159,
+            0.5729
+          ]
+        },
+        "kvhist20": {
+          "correct": 0,
+          "total": 24,
+          "accuracy": 0.0,
+          "wilson_95_ci": [
+            0.0,
+            0.13798
+          ],
+          "delta_vs_fp16_pp": -37.5,
+          "mcnemar_p_vs_fp16": 0.00391
+        },
+        "ezlattice2": {
+          "correct": 10,
+          "total": 24,
+          "accuracy": 0.4167,
+          "wilson_95_ci": [
+            0.24468,
+            0.61165
+          ],
+          "delta_vs_fp16_pp": 4.17,
+          "mcnemar_p_vs_fp16": 1.0
+        }
+      },
+      "ezlattice3_triggered": false,
+      "recommended_profile": "ezlattice2_64B",
+      "peak_vram_gib": 11.311,
+      "elapsed_sec": 8538.12
+    },
+    "qwen25_7b": {
+      "model_key": "qwen25_7b",
+      "hf_id": "Qwen/Qwen2.5-7B-Instruct",
+      "loaded_source": "hf_bf16",
+      "ezkv_path": "C:\\Antigravity\\SphereLUT\\results\\v2_3\\qwen25_7b.ezkv",
+      "sink_tokens": 4,
+      "recency_tokens": 64,
+      "profiles": {
+        "ezlattice2": {
+          "profile_id": 1,
+          "profile_name": "ezlattice2_64B",
+          "k_bytes": 31,
+          "v_bytes": 33,
+          "total_bytes": 64,
+          "fp16_bytes": 512,
+          "compression_vs_fp16": 8.0,
+          "effective_bpd": 2.0
+        },
+        "ezlattice3": {
+          "profile_id": 2,
+          "profile_name": "ezlattice3_96B",
+          "k_bytes": 46,
+          "v_bytes": 50,
+          "total_bytes": 96,
+          "fp16_bytes": 512,
+          "compression_vs_fp16": 5.3333,
+          "effective_bpd": 3.0
+        }
+      },
+      "wt2_fidelity": {
+        "fp16": {
+          "seq_len": 2048,
+          "mean_nll": 1.63117,
+          "ppl": 5.1099
+        },
+        "kvhist20": {
+          "seq_len": 2048,
+          "mean_nll": 9.49336,
+          "ppl": 13271.3044,
+          "last_logit_cosine": -0.234075,
+          "kl_fp16_to_mode": 3.535959
+        },
+        "ezlattice2": {
+          "seq_len": 2048,
+          "mean_nll": 1.79081,
+          "ppl": 5.9943,
+          "last_logit_cosine": 0.971451,
+          "kl_fp16_to_mode": 0.114001
+        }
+      },
+      "niah": {
+        "fp16": {
+          "ctx_len": 8192,
+          "passed": 4,
+          "total": 4,
+          "accuracy": 1.0,
+          "rows": [
+            {
+              "depth": 0.1,
+              "passkey": "739142",
+              "ok": true,
+              "output": "739142"
+            },
+            {
+              "depth": 0.35,
+              "passkey": "582904",
+              "ok": true,
+              "output": "582904"
+            },
+            {
+              "depth": 0.65,
+              "passkey": "416827",
+              "ok": true,
+              "output": "416827"
+            },
+            {
+              "depth": 0.9,
+              "passkey": "903518",
+              "ok": true,
+              "output": "903518"
+            }
+          ]
+        },
+        "kvhist20": {
+          "ctx_len": 8192,
+          "passed": 0,
+          "total": 4,
+          "accuracy": 0.0,
+          "rows": [
+            {
+              "depth": 0.1,
+              "passkey": "739142",
+              "ok": false,
+              "output": "a ( \n\n  x"
+            },
+            {
+              "depth": 0.35,
+              "passkey": "582904",
+              "ok": false,
+              "output": "s t0  x    2"
+            },
+            {
+              "depth": 0.65,
+              "passkey": "416827",
+              "ok": false,
+              "output": "0 of\n , strugg0) s strugg"
+            },
+            {
+              "depth": 0.9,
+              "passkey": "903518",
+              "ok": false,
+              "output": "07 o x oSingleOrDefault  x8 ss"
+            }
+          ]
+        },
+        "ezlattice2": {
+          "ctx_len": 8192,
+          "passed": 4,
+          "total": 4,
+          "accuracy": 1.0,
+          "rows": [
+            {
+              "depth": 0.1,
+              "passkey": "739142",
+              "ok": true,
+              "output": "739142"
+            },
+            {
+              "depth": 0.35,
+              "passkey": "582904",
+              "ok": true,
+              "output": "582904"
+            },
+            {
+              "depth": 0.65,
+              "passkey": "416827",
+              "ok": true,
+              "output": "416827"
+            },
+            {
+              "depth": 0.9,
+              "passkey": "903518",
+              "ok": true,
+              "output": "903518"
+            }
+          ]
+        }
+      },
+      "gsm8k": {
+        "fp16": {
+          "correct": 6,
+          "total": 16,
+          "accuracy": 0.375,
+          "wilson_95_ci": [
+            0.18481,
+            0.61359
+          ]
+        },
+        "kvhist20": {
+          "correct": 0,
+          "total": 16,
+          "accuracy": 0.0,
+          "wilson_95_ci": [
+            0.0,
+            0.19361
+          ],
+          "delta_vs_fp16_pp": -37.5,
+          "mcnemar_p_vs_fp16": 0.03125
+        },
+        "ezlattice2": {
+          "correct": 7,
+          "total": 16,
+          "accuracy": 0.4375,
+          "wilson_95_ci": [
+            0.23099,
+            0.66821
+          ],
+          "delta_vs_fp16_pp": 6.25,
+          "mcnemar_p_vs_fp16": 1.0
+        }
+      },
+      "ezlattice3_triggered": false,
+      "recommended_profile": "ezlattice2_64B",
+      "peak_vram_gib": 15.118,
+      "elapsed_sec": 9022.78
+    },
+    "qwen3_14b": {
+      "model_key": "qwen3_14b",
+      "hf_id": "Qwen/Qwen3-14B",
+      "loaded_source": "packed_qat:ckpt_qwen3_14b_k4_5st_qat",
+      "ezkv_path": "C:\\Antigravity\\SphereLUT\\results\\v2_3\\qwen3_14b.ezkv",
+      "sink_tokens": 4,
+      "recency_tokens": 64,
+      "profiles": {
+        "ezlattice2": {
+          "profile_id": 1,
+          "profile_name": "ezlattice2_64B",
+          "k_bytes": 31,
+          "v_bytes": 33,
+          "total_bytes": 64,
+          "fp16_bytes": 512,
+          "compression_vs_fp16": 8.0,
+          "effective_bpd": 2.0
+        },
+        "ezlattice3": {
+          "profile_id": 2,
+          "profile_name": "ezlattice3_96B",
+          "k_bytes": 46,
+          "v_bytes": 50,
+          "total_bytes": 96,
+          "fp16_bytes": 512,
+          "compression_vs_fp16": 5.3333,
+          "effective_bpd": 3.0
+        }
+      },
+      "wt2_fidelity": {
+        "fp16": {
+          "seq_len": 2048,
+          "mean_nll": 2.00288,
+          "ppl": 7.4104
+        },
+        "kvhist20": {
+          "seq_len": 2048,
+          "mean_nll": 2.56418,
+          "ppl": 12.99,
+          "last_logit_cosine": 0.220036,
+          "kl_fp16_to_mode": 1.082671
+        },
+        "ezlattice2": {
+          "seq_len": 2048,
+          "mean_nll": 2.07213,
+          "ppl": 7.9417,
+          "last_logit_cosine": 0.996198,
+          "kl_fp16_to_mode": 0.008262
+        }
+      },
+      "niah": {
+        "fp16": {
+          "ctx_len": 4096,
+          "passed": 2,
+          "total": 2,
+          "accuracy": 1.0,
+          "rows": [
+            {
+              "depth": 0.25,
+              "passkey": "739142",
+              "ok": true,
+              "output": "739142"
+            },
+            {
+              "depth": 0.75,
+              "passkey": "582904",
+              "ok": true,
+              "output": "582904"
+            }
+          ]
+        },
+        "kvhist20": {
+          "ctx_len": 4096,
+          "passed": 2,
+          "total": 2,
+          "accuracy": 1.0,
+          "rows": [
+            {
+              "depth": 0.25,
+              "passkey": "739142",
+              "ok": true,
+              "output": "739142"
+            },
+            {
+              "depth": 0.75,
+              "passkey": "582904",
+              "ok": true,
+              "output": "582904"
+            }
+          ]
+        },
+        "ezlattice2": {
+          "ctx_len": 4096,
+          "passed": 2,
+          "total": 2,
+          "accuracy": 1.0,
+          "rows": [
+            {
+              "depth": 0.25,
+              "passkey": "739142",
+              "ok": true,
+              "output": "739142"
+            },
+            {
+              "depth": 0.75,
+              "passkey": "582904",
+              "ok": true,
+              "output": "582904"
+            }
+          ]
+        }
+      },
+      "gsm8k": {},
+      "ezlattice3_triggered": false,
+      "recommended_profile": "ezlattice2_64B",
+      "peak_vram_gib": 15.118,
+      "elapsed_sec": 312.79
+    }
+  }
+}
