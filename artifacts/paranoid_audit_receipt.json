@@ -1,7 +1,9 @@
 {
-  "duration_ms": 68573,
-  "failed_repos": 1,
-  "include_staging": false,
+  "ok": true,
+  "lean_check_level": "KERNEL_PARANOID",
+  "paranoid": true,
+  "palomar_ready": true,
+  "check_ux": true,
   "kernels_passed": [
     "con-leche",
     "con-ron",
@@ -12,16 +14,33 @@
   "kernels_skipped": [
     "lean4lean:incompatible_olean_header_v4.36.0"
   ],
-  "lean_check_level": "KERNEL_PARANOID",
-  "ok": false,
+  "repos_root": ".",
+  "site_root": "",
+  "include_staging": true,
   "online": false,
-  "palomar_ready": true,
-  "paranoid": true,
+  "duration_ms": 52273,
+  "total_repos": 1,
+  "failed_repos": 0,
   "repos": [
     {
+      "repo": "SphereLUT",
+      "staging": false,
+      "repo_verified": true,
+      "doi_synced": true,
+      "sha256_policy": "full",
+      "sha256_verified": true,
+      "sha256_count": 430,
+      "ux_checked": true,
+      "ux_clean": true,
+      "readme_bytes": 10637,
+      "readme_badges": 6,
+      "llms_txt_bytes": 2481,
+      "lean_lexical_clean": true,
+      "lean_total_files": 17,
+      "lean_pos_files": 7,
+      "lean_neg_files": 10,
+      "lean_pos_theorems": 81,
       "comparator_hash": "ecadddd0726767073696acab316723084bf9e62c6a25bc440d7386b2a8ecab00",
-      "concept_doi": "10.5281/zenodo.25168960",
-      "doi_synced": false,
       "kernels_passed": [
         "con-leche",
         "con-ron",
@@ -32,33 +51,15 @@
       "kernels_skipped": [
         "lean4lean:incompatible_olean_header_v4.36.0"
       ],
-      "lean_lexical_clean": true,
-      "lean_neg_files": 10,
-      "lean_pos_files": 7,
-      "lean_pos_theorems": 81,
-      "lean_total_files": 17,
-      "palomar_ready": true,
       "paranoid_checked_files": 1,
       "paranoid_theorems_checked": 39,
-      "repo": "SphereLUT",
-      "repo_verified": false,
-      "sha256_count": 429,
-      "sha256_policy": "full",
-      "sha256_verified": true,
-      "staging": false,
+      "palomar_ready": true,
       "tex_files": 1,
       "tex_thm_envs": 0,
       "version": "2.3.0",
       "version_doi": "10.5281/zenodo.25168960",
-      "violations": [
-        "registry.ts version \"v2.2.0 live\" (normalized \"2.2.0\") != CITATION.cff \"2.3.0\"",
-        "registry.ts bibtex version \"2.2.0\" != CITATION.cff \"2.3.0\"",
-        "registry.ts versionDoi \"10.5281/zenodo.25451108\" != CITATION.cff doi \"10.5281/zenodo.25168960\""
-      ]
+      "violations": []
     }
   ],
-  "repos_root": "<redacted>",
-  "site_root": "<redacted>\\jordanendres.com",
-  "site_violations": [],
-  "total_repos": 1
+  "site_violations": []
 }
