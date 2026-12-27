@@ -1,6 +1,33 @@
-# SphereLUT & SpecGrammarLUT (`v2.2.0`) Benchmarks, Ablations & Trade-Offs
+# SphereLUT & SpecGrammarLUT (`v2.3.0`) Benchmarks, Ablations & Trade-Offs
 
-Companion benchmark reference to [`../README.md`](../README.md). Release-specific deep dives live in [`v2.2.0_release_notes.md`](v2.2.0_release_notes.md), [`v2.1.0_release_notes.md`](v2.1.0_release_notes.md), [`v2.0.0_release_notes.md`](v2.0.0_release_notes.md), and [`v1.1.0_release_notes.md`](v1.1.0_release_notes.md); raw JSON logs live in [`../results/v2_2/`](../results/v2_2/), [`../results/v2_1/`](../results/v2_1/), [`../results/v2/`](../results/v2/), and [`../results/stage5/runtime/`](../results/stage5/runtime/).
+Companion benchmark reference to [`../README.md`](../README.md). Release-specific deep dives live in [`v2.3.0_release_notes.md`](v2.3.0_release_notes.md), [`v2.2.0_release_notes.md`](v2.2.0_release_notes.md), [`v2.1.0_release_notes.md`](v2.1.0_release_notes.md), [`v2.0.0_release_notes.md`](v2.0.0_release_notes.md), and [`v1.1.0_release_notes.md`](v1.1.0_release_notes.md); raw JSON logs live in [`../results/v2_3/`](../results/v2_3/), [`../results/v2_2/`](../results/v2_2/), [`../results/v2_1/`](../results/v2_1/), [`../results/v2/`](../results/v2/), and [`../results/stage5/runtime/`](../results/stage5/runtime/).
+
+## SphereLUT v2.3.0 (`EZ-Lattice KV`: Exact `64.0 B = 8.000×` Dual-Model Silicon Scorecard)
+
+Full machine-readable telemetry lives in [`../results/v2_3/v230_ezkv_scorecard.json`](../results/v2_3/v230_ezkv_scorecard.json) and the 3-model Stage-0 quality gate [`../results/v2_3/stage0_ezkv_quality_gate.json`](../results/v2_3/stage0_ezkv_quality_gate.json). Measured in a fresh zero-PyTorch native C++20/CUDA process on an RTX 4070 Ti SUPER (`16 GiB`, verified 2-sample quiescence: `free = 15,444 MiB`, `util = 4%`, `30.8 W`, `Ollama size_vram = 0 B`), with all 20 `sm_89` EZ-Lattice GQA-shared kernels (`G ∈ {1, 2, 4, 5, 7, 8}`) verified at **0 B PTX register spills** and **0 `#include` directives**.
+
+### 1. Native `Qwen3-14B` (`5x K(4)` QAT) & `Qwen2.5-7B-Instruct` Long-Context Scaling
+
+| Model & Context | `fp16` Active / HW Peak | **`ezlattice` Active / HW Peak** | Active Saved | `fp16` Prefill / Decode | **`ezlattice` Prefill / Decode** | Notes & Parity |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| **`Qwen3-14B` `4K` (`3,840p`)** | `6.089 / 7.035 GiB` | **`5.582 / 6.519 GiB`** | `-0.507 GiB` | `740.6 / 74.85 tok/s` | **`855.9 (+15.6%) / 68.30 tok/s`** | Short-ctx decode `-8.8%` |
+| **`Qwen3-14B` `32K` (`32,512p`)** | `10.478 / 11.473 GiB` | **`6.144 / 7.120 GiB`** | **`-4.334 GiB`** | `157.8 / 40.59 tok/s` | **`238.7 (+51.2%) / 46.70 tok/s (+15.1%)`** | **Beats FP16 on VRAM, pp & dec** |
+| **`Qwen3-14B` `64K` (`65,280p`)** | `15.507 GiB` *(WDDM thrash)* | **`6.785 / 7.902 GiB`** | **`> 8.7 GiB`** | *OOM / WDDM thrash* | **`132.1 / 35.46 tok/s`** | **64K 14B in `< 8 GiB` VRAM** |
+| **`Qwen3-14B` `128K` Smoke** | `~25.4 GiB` *(impossible)* | **`8.071 / 9.128 GiB`** (`2,603 MiB` KV) | **`~17.4 GiB`** | *Impossible on 16 GiB* | **`1,145 pp512 / 26.91 tok/s` @128K** | **Coherent 128K on 16 GiB GPU** |
+| **`Qwen3-14B+0.6B` `4K` (`K=2`)** | `7.071 / 8.111 GiB` | **`6.209 / 7.261 GiB`** | `-0.861 GiB` | `647.7 / 81.27 tok/s` | **`661.5 / 67.05 tok/s`** (`α=44.6%`) | **`0/64` greedy mismatches** |
+| **`Qwen3-14B+0.6B` `32K` (`K=2`)** | `15.575 GiB` *(WDDM thrash)* | **`7.168 / 8.227 GiB`** | **`> 8.4 GiB`** | *OOM / WDDM thrash* | **`152.1 / 28.13 tok/s`** (`α=53.3%`) | **`0/64` greedy mismatches** |
+| **`Qwen3-14B+0.6B` `64K` (`K=2`)** | `~24 GiB` *(impossible)* | **`8.264 / 9.640 GiB`** | **`~15+ GiB`** | *Impossible on 16 GiB* | **`81.25 / 16.05 tok/s`** (`α=43.9%`) | **`0/64` greedy mismatches** |
+| **`Qwen2.5-7B-Inst` `4K` (`3,840p`)** | `3.253 / 4.289 GiB` | **`3.076 / 4.101 GiB`** | `-0.177 GiB` | `1,323.1 / 110.92 tok/s` | **`1,680.9 (+27.0%) / 80.28 tok/s`** | Short-ctx decode `-27.6%` |
+| **`Qwen2.5-7B-Inst` `32K` (`32,512p`)** | `4.798 / 5.841 GiB` | **`3.282 / 4.364 GiB`** | **`-1.516 GiB`** | `344.3 / 61.70 tok/s` | **`548.5 (+59.3%) / 79.34 tok/s (+28.6%)`** | **Beats FP16 `+28.6%` dec at 32K** |
+
+### 2. Native Fidelity, `32K` NIAH & `GSM8K-100` (`T = 0`, Zone-1 Compressed Body)
+
+| Model | 12-Span WT2 (`512..2048`) | `32K` NIAH (All Needles in Zone-1) | Native `GSM8K-100` (`fp16` → **`ezlattice`**) | vs. `v2.2 kvhist20` |
+| :--- | :--- | :--- | :--- | :--- |
+| **`Qwen3-14B` (`5x K(4)` QAT)** | **`cos = 0.99530` · `KL = 0.06209` · `NLL +0.030` · `12/12` top-1** | **`6/6` (`100.0%`)** (`0.05..0.95`, `7.618 GiB` peak) | `94/100` → **`90/100`** (`-4.0 pp`, `McNemar p = 0.2891`) | **`15.2×` lower KL · `+40.0 pp` GSM8K** |
+| **`Qwen2.5-7B-Instruct`** | **`cos = 0.99277` · `KL = 0.05306` · `NLL -0.020` · `11/12` top-1** | **`4/4` (`100.0%`)** (`0.10..0.90`, `4.449 GiB` peak) | `82/100` → **`82/100`** (`+0.0 pp`, `McNemar p = 1.0000`) | **`0.0 pp` GSM8K delta** |
+
+- **Honest Long-Context Speculative Note:** On raw unstructured WikiText-2 at `32K`/`64K`, `Qwen3-0.6B`'s `28 × 8 = 224` KV heads (`70%` of `14B`'s `320` KV heads) combined with `44%–53%` raw-text acceptance mean the paired speculative engine saves `> 8.4–15 GiB` VRAM (`0/192` greedy mismatches) while standalone `14B ezlattice` (`46.70 / 35.46 tok/s`) delivers higher raw long-context throughput.
 
 ## SphereLUT v2.2.0 (`Qwen/Qwen3-14B` `5x K(4)` + `0.6B` Draft) Canonical 5-Engine Scorecard
 

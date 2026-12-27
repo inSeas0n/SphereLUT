@@ -4,14 +4,14 @@
   with `|M(s)| >= 2` (contradicted immediately by two distinct legal tokens `t1 ≠ t2`).
 -/
 
+import SpecGrammarProof
+
+open SpecGrammarLUT
+
 namespace SpecGrammarNegJump
 
-structure GrammarDFA (State Tok : Type) where
-  step : State → Tok → State
-  allowed : State → List Tok
-
-/-- False claim: if a state allows two distinct tokens `t1` and `t2`, any legal choice `u`
-    must equal `t1` (violated by `u = t2`). -/
+/-- False claim: if a `SpecGrammarLUT.GrammarDFA` state allows two distinct tokens `t1` and `t2`,
+    any legal choice `u` must equal `t1` (violated by `u = t2`). -/
 theorem neg_claim_jump_across_branch
     (A : GrammarDFA Nat Nat) (s t1 t2 u : Nat)
     (hbranch : A.allowed s = [t1, t2])

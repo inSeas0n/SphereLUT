@@ -9,7 +9,10 @@
 namespace slm {
 
 struct RunOptions {
-    std::string kv_mode = "fp16";           // "fp16" | "kvhist20"
+    std::string kv_mode = "fp16";           // "fp16" | "kvhist20" | "ezlattice"
+    std::string kv_calib_path;              // optional .ezkv v1 sidecar path (for --kv-mode ezlattice)
+    int kv_sink = -1;                       // -1 = use .ezkv default (4); >=0 overrides Zone 0 FP16 sinks
+    int kv_recency = -1;                    // -1 = use .ezkv default (64); >=0 overrides Zone 2 FP16 recency
     std::string head_mode = "fp16";         // "fp16" | "mips10"
     std::string draft_head_mode = "auto";   // "auto" (match head_mode) | "fp16" | "mips10"
     std::string lut_mode = "auto";          // "auto" | "fp32" | "i16" | "i8"

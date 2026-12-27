@@ -42,6 +42,7 @@ FLAG_EXACT_K4_FWHT = 1 << 2
 FLAG_CAYLEY_R2_FOLDED = 1 << 3
 FLAG_HAS_QK_NORM = 1 << 4
 FLAG_TIED_EMBEDDINGS = 1 << 5
+FLAG_HAS_EZKV = 1 << 6
 
 DTYPE_F32 = 0
 DTYPE_F16 = 1
@@ -328,6 +329,7 @@ def export_slm(
     mips_rank: int = 32,
     mips_k_stages: int = 2,
     mips_top_k: int = 512,
+    ezkv_path: Path | None = None,
     device: str = "cpu",
     verify_input_sha256: bool = True,
 ) -> dict[str, Any]:
@@ -544,6 +546,49 @@ def export_slm(
         for tname, (tdtype, tshape, tbytes) in mips_tensors.items():
             tensor_records.append((tname, tdtype, tshape, tbytes))
 
+    # Optional embedded EZ-Lattice v2.3 KV calibration metadata (`kFlagHasEzKv = 1 << 6`)
+    ezkv_meta: dict[str, Any] = {"enabled": False}
+    if ezkv_path is not None:
+        from lattice_llm.ezkv_codec import load_ezkv
+
+        ez_calib = load_ezkv(ezkv_path)
+        if (
+            ez_calib.num_layers != num_layers
+            or ez_calib.num_kv_heads != num_kv_heads
+            or ez_calib.head_dim != head_dim
+        ):
+            raise ValueError(
+                f"EZKV shape ({ez_calib.num_layers},{ez_calib.num_kv_heads},{ez_calib.head_dim}) "
+                f"!= model ({num_layers},{num_kv_heads},{head_dim})"
+            )
+        flags |= FLAG_HAS_EZKV
+        cfg_arr = np.asarray(
+            [ez_calib.profile_id, ez_calib.sink_tokens, ez_calib.recency_tokens, ez_calib.flags],
+            dtype="<i4",
+        )
+        tensor_records.append(("ezkv.config", DTYPE_I32, (4,), cfg_arr.tobytes()))
+        for l_idx in range(num_layers):
+            mu_l = np.ascontiguousarray(ez_calib.mu_k_pre[l_idx], dtype="<f4")
+            perm_l = np.ascontiguousarray(ez_calib.perm_pairs[l_idx], dtype=np.uint8)
+            meta_l = np.stack(
+                [
+                    ez_calib.top_pair_count[l_idx].astype(np.float32),
+                    ez_calib.ood_cap_scale[l_idx].astype(np.float32),
+                ],
+                axis=-1,
+            ).astype("<f4", copy=False)
+            tensor_records.append((f"L{l_idx}.ezkv_mu_k", DTYPE_F32, (num_kv_heads, head_dim), mu_l.tobytes()))
+            tensor_records.append((f"L{l_idx}.ezkv_perm_pairs", DTYPE_U8, (num_kv_heads, head_dim // 2), perm_l.tobytes()))
+            tensor_records.append((f"L{l_idx}.ezkv_meta", DTYPE_F32, (num_kv_heads, 2), np.ascontiguousarray(meta_l).tobytes()))
+        ezkv_meta = {
+            "enabled": True,
+            "profile_id": int(ez_calib.profile_id),
+            "sink_tokens": int(ez_calib.sink_tokens),
+            "recency_tokens": int(ez_calib.recency_tokens),
+            "flags": int(ez_calib.flags),
+            "source_ezkv": str(ezkv_path),
+        }
+
     # Build JSON manifest header
     header_json_obj = {
         "schema_version": "slm_v1",
@@ -563,6 +608,7 @@ def export_slm(
         "config": cfg,
         "kvhist": kvhist_meta,
         "mips": mips_meta,
+        "ezkv": ezkv_meta,
         "source_packed_weights_sha256": manifest.get("files", {}).get("packed_weights.safetensors", {}).get("sha256", ""),
         "metrics": manifest.get("metrics", {}),
     }
@@ -709,6 +755,8 @@ def export_slm(
         "q_dim": num_q_heads * head_dim,
         "with_kvhist": with_kvhist,
         "with_mips": with_mips,
+        "with_ezkv": ezkv_path is not None,
+        "ezkv_meta": ezkv_meta,
         "mips_meta": mips_meta,
         "wall_s": round(wall_s, 2),
     }
@@ -724,6 +772,7 @@ def main() -> None:
     parser.add_argument("--mips-rank", type=int, default=32)
     parser.add_argument("--mips-k-stages", type=int, default=2)
     parser.add_argument("--mips-top-k", type=int, default=512)
+    parser.add_argument("--ezkv", type=Path, default=None, help="Optional .ezkv v1 sidecar to embed (sets kFlagHasEzKv)")
     parser.add_argument("--device", type=str, default="cpu", choices=["cpu", "cuda"])
     parser.add_argument("--no-verify-input", action="store_true")
     args = parser.parse_args()
@@ -736,6 +785,7 @@ def main() -> None:
         mips_rank=args.mips_rank,
         mips_k_stages=args.mips_k_stages,
         mips_top_k=args.mips_top_k,
+        ezkv_path=args.ezkv,
         device=args.device,
         verify_input_sha256=not args.no_verify_input,
     )

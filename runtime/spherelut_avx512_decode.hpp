@@ -166,6 +166,7 @@ private:
     void lm_head_mips_candidates(const float* h_final, std::vector<int32_t>& out_ids, std::vector<float>& out_scores);
     void attention_step(int layer_idx, int pos, const float* q, const float* k, const float* v, float* attn_out);
     void attention_step_kvhist20(int layer_idx, int pos, const float* q, const float* k_nobias, const float* v, float* attn_out);
+    void attention_step_ezlattice(int layer_idx, int pos, const float* q, const float* k, const float* v, float* attn_out);
 
     const SlmFile& slm_;
     RunOptions opts_;
@@ -186,6 +187,7 @@ private:
     int mlp_fwht_block_ = 512;
     bool exact_k4_fwht_ = false;
     bool use_kvhist20_ = false;
+    bool use_ezlattice_ = false;
     bool use_mips10_ = false;
     bool draft_use_mips10_ = false;
     int lut_mode_id_ = 0;  // 0=fp32 (exact), 1=i16 (VPERMI2W), 2=i8 (VPERMI2B)
@@ -234,6 +236,23 @@ private:
     std::vector<uint8_t> v_codes_20_;
     std::vector<uint16_t> k_scales_20_;
     std::vector<uint16_t> v_scales_20_;
+
+    // EZ-Lattice v2.3 3-zone 64.0 B KV cache
+    int ez_sink_tokens_ = 4;
+    int ez_rec_tokens_ = 64;
+    int ez_rec_ring_ = 0;
+    int ez_rec_ring_mask_ = 0;
+    EzKvCalibration ez_calib_;
+    std::vector<uint16_t> ez_k_sink_fp16_;
+    std::vector<uint16_t> ez_v_sink_fp16_;
+    std::vector<uint16_t> ez_k_rec_fp16_;
+    std::vector<uint16_t> ez_v_rec_fp16_;
+    std::vector<int32_t> ez_rec_slot_pos_;
+    std::vector<uint8_t> ez_k_top_;
+    std::vector<uint16_t> ez_k_nve8_;
+    std::vector<uint8_t> ez_k_e8q_;
+    std::vector<uint16_t> ez_v_nve8_;
+    std::vector<uint32_t> ez_kv_scales_;
 
     // Scratch activation buffers (aligned, zero per-token heap allocations!)
     std::vector<float> buf_h_;

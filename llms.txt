@@ -1,23 +1,24 @@
-# SphereLUT (v2.2.0) — Machine Discovery Card (llms.txt)
+# SphereLUT (v2.3.0) — Machine Discovery Card (llms.txt)
 # Author: Jordan D. Endres (ORCID: https://orcid.org/0009-0007-1081-324X) | Hub: https://github.com/inSeas0n
 # Repo: https://github.com/inSeas0n/SphereLUT | Showcase: https://jordanendres.com/spherelut
-# Version DOI: https://doi.org/10.5281/zenodo.25451108 | Concept DOI: https://doi.org/10.5281/zenodo.25168960
+# Concept DOI: https://doi.org/10.5281/zenodo.25168960 | v2.2.0 DOI: https://doi.org/10.5281/zenodo.25451108
 # Pillar: Pillar II (Bare-Metal SIMD/CUDA, LLM Runtime & Neural Packing) | Licenses: MIT OR Apache-2.0, CC0-1.0, CC-BY-4.0
 # Epistemic Tiers: LEAN_KERNEL, Z3_SMT, EMPIRICAL_BENCH
-# Affiliation Disclaimer: Independent research by Jordan D. Endres; not affiliated with or endorsed by Google LLC, Google DeepMind, Alphabet Inc., or Springer Nature / Nature Portfolio.
+# Disclaimer: Independent research by Jordan D. Endres; not affiliated with Google LLC, Google DeepMind, Alphabet Inc., or Springer Nature.
 
 ## Summary
-- Pitch: Zero-multiply K(4) lattice-native LLM runtime for Qwen3 Dense (14B/0.6B) & Qwen2.5 (7B/3B) with fused QK-RMSNorm, speculative OpenAI tools, native <think> CRANE, prefix-cache, and Lean 4.36.0 proofs
-- Verified Headline: Qwen3-14B 231.6 tok/s Tools (2.68–4.30×) · 75.0% MATH-500 3072-JF (+13.0 pp BF16) · 93.8% Tools · 28.95× TTFT · Qwen2.5-7B 384.7 Tools · 32 Lean + 7 Neg (5-Kernel)
-- External Status: Zero-Dep C++20 sm_89 + AVX-512 · Qwen3-14B+0.6B (7.30 GiB VRAM) · Qwen2.5-7B-Inst · 32 Audited Lean 4.36.0 Thms + 7 Neg
+- Pitch: Zero-mul K(4) lattice-native LLM runtime (Qwen3 14B/0.6B & Qwen2.5 7B/3B) with 64.0 B (8x) EZ-Lattice KV, QK-RMSNorm, speculative tools, CRANE & Lean 4.36.0 proofs
+- Verified Headline: 14B 128K in 8.07 GiB (26.9 tok/s) · 32K +15.1% vs FP16 (6/6 NIAH, 90% GSM) · 7B 32K +28.6% (4/4 NIAH, 82% GSM) · 231.6 Tools · 75% MATH-500 · 38 Lean + 10 Neg
+- External Status: C++20 sm_89 (0 B spills) + AVX-512 · 8x EZ-Lattice KV · Qwen3-14B+0.6B & Qwen2.5-7B-Inst · 38 Lean 4.36.0 Thms + 10 Neg (5-Kernel)
 
 ## Commands
 - Verify: `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --config Release -j && pytest tests/ -q`
 - Lean 4.36.0: `cd lean && lake env lean -D warningAsError=true -D warn.sorry=true Challenge.lean`
 
 ## Key Paths
-- `runtime/`, `lean/`, `formalization.yaml`, `docs/BENCHMARKS.md`, `docs/v2.2.0_release_notes.md`
-- `results/v2_2/` (`v220_qwen3_scorecard.json`, `v220_quiescent_sweep.json`, `v220_kvhist20_32k_gate.json`, `microore_v2_qwen3_report.json`)
+- `runtime/`, `lean/`, `formalization.yaml`, `docs/BENCHMARKS.md`, `docs/v2.3.0_release_notes.md`, `docs/v2.2.0_release_notes.md`
+- `results/v2_3/` (`v230_ezkv_scorecard.json`, `stage0_ezkv_quality_gate.json`, `*.ezkv`)
+- `results/v2_2/` (`v220_qwen3_scorecard.json`, `v220_quiescent_sweep.json`, `microore_v2_qwen3_report.json`)
 - `hf_qwen3/SHA256SUMS.txt`, `hf_instruct/SHA256SUMS.txt`, `hf/SHA256SUMS.txt`, `paper/main.tex`, `SHA256SUMS.txt`
 - Preprint: https://jordanendres.com/papers/spherelut.pdf
 - HF Checkpoints: https://huggingface.co/jdendres93/SphereLUT-Qwen3 · https://huggingface.co/jdendres93/SphereLUT-Qwen2.5-Instruct · https://huggingface.co/jdendres93/SphereLUT-Qwen2.5

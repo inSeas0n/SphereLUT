@@ -11,16 +11,22 @@
     so token 0 is emitted with probability >= Q_masked(0) * 1 = 1/2 > 1/4 = P_masked(0)!
 -/
 
+import SpecGrammarProof
+
+open SpecGrammarLUT
+
 namespace SpecGrammarNegRatio
 
-/-- False claim: unnormalized `Q_raw` in acceptance ratio preserves target probability `P_masked`.
-    With `p0 = 1/4`, `qRaw0 = 1/4`, `qMask0 = 1/2` (scaled by 4: `p0 = 1, qRaw0 = 1, qMask0 = 2, D = 4`),
-    accept mass on token 0 is `qMask0 * min(p0, qRaw0) / qRaw0 = 2 ≠ 1 = p0`. -/
-theorem neg_claim_ratio_mismatch_preserves_target
-    (p0 qRaw0 qMask0 : Nat)
-    (hp : p0 = 1) (hqr : qRaw0 = 1) (hqm : qMask0 = 2) :
-    qMask0 * Nat.min p0 qRaw0 = p0 * qRaw0 := by
-  subst hp hqr hqm
-  simp [Nat.min]
+/-- False claim (dropping `hsumQ : sumList Q M = DQ` from `SpecGrammarLUT.masked_lk_step_exact_marginal`):
+    Using unnormalized raw draft denominator `DQ = 4` when `sumList Q_raw [0, 1] = 2` yields
+    `lkSingleStepProb [0, 1] P Q_raw 4 4 _ _ 1 = 32/128 = 1/4 ≠ 3/4 = targetProb [0, 1] P 4 _ 1`. -/
+theorem neg_claim_ratio_mismatch_preserves_target :
+    let P : Nat → Nat := fun t => if t == 0 then 1 else 3
+    let QRaw : Nat → Nat := fun _ => 1
+    PosQ.equiv
+      (lkSingleStepProb [0, 1] P QRaw 4 4 (by omega) (by omega) 1)
+      (targetProb [0, 1] P 4 (by omega) 1) := by
+  -- Reduces directly to `128 = 384`, which is unprovable!
+  rfl
 
 end SpecGrammarNegRatio

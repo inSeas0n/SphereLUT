@@ -60,6 +60,11 @@ MODEL_PRESETS: dict[str, dict[str, Any]] = {
         "slm_path": REPO_ROOT / "results" / "v2_2" / "ckpt_qwen3_1p7b_k4_8st_ptq" / "qwen3_1p7b_k4_8st_4.06b.slm",
         "packed_ckpt_dir": REPO_ROOT / "results" / "v2_2" / "ckpt_qwen3_1p7b_k4_8st_ptq",
     },
+    "qwen3_0p6b": {
+        "hf_id": "Qwen/Qwen3-0.6B",
+        "slm_path": REPO_ROOT / "results" / "v2_2" / "ckpt_qwen3_0p6b_k4_8st_ptq" / "qwen3_0p6b_k4_8st_4.06b.slm",
+        "packed_ckpt_dir": REPO_ROOT / "results" / "v2_2" / "ckpt_qwen3_0p6b_k4_8st_ptq",
+    },
 }
 
 _BUILTIN_CALIB_TEXTS: tuple[str, ...] = (

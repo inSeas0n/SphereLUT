@@ -680,10 +680,16 @@ def test_lean_t6a_t6b_and_all_7_negative_controls() -> None:
         assert "Lean.ofReduceBool" not in proc.stdout
 
     neg_files = sorted((lean_dir / "neg").glob("*.lean"))
-    assert len(neg_files) == 7, f"Expected 7 negative controls, found {len(neg_files)}"
+    assert len(neg_files) >= 7, f"Expected >= 7 negative controls, found {len(neg_files)}"
+    lake_exe = shutil.which("lake")
     for nf in neg_files:
+        cmd = (
+            [lake_exe, "env", "lean", "-D", "warningAsError=true", str(nf)]
+            if lake_exe is not None
+            else [lean_exe, "-D", "warningAsError=true", str(nf)]
+        )
         proc = subprocess.run(
-            [lean_exe, "-D", "warningAsError=true", str(nf)],
+            cmd,
             cwd=str(lean_dir),
             capture_output=True,
             text=True,

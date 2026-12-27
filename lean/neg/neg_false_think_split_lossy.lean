@@ -6,27 +6,19 @@
   Fails strictly on `[151667, 10, 151668] = [151667, 10, 151668, 20]`.
 -/
 
+import SpecGrammarProof
+
+open SpecGrammarLUT
+
 namespace SpecGrammarNegThinkSplitLossy
 
-def splitBeforeFirstLossy (delim : Nat) : List Nat → List Nat × Option (List Nat)
-  | [] => ([], none)
-  | x :: xs =>
-      if x = delim then
-        -- Bug: drops the first post-delimiter content token (`xs.tail`)!
-        ([], some xs.tail)
-      else
-        let res := splitBeforeFirstLossy delim xs
-        (x :: res.1, res.2)
-
+/-- Lossy wrapper dropping the first post-`</think>` content token after `SpecGrammarLUT.splitThinkStream`. -/
 def splitThinkStreamLossy (openTok closeTok : Nat) (xs : List Nat) : List Nat × List Nat :=
-  match splitBeforeFirstLossy closeTok xs with
-  | (_, none) => ([], xs)
-  | (pre, some post) =>
-      match pre with
-      | t :: rest => if t = openTok then (rest, post) else (pre, post)
-      | [] => ([], post)
+  let p := splitThinkStream openTok closeTok xs
+  (p.1, p.2.tail)
 
-/-- False claim: the lossy splitter still reconstructs `[151667, 10, 151668, 20]`. -/
+/-- False claim: dropping the first content token after `SpecGrammarLUT.splitThinkStream` still
+    satisfies the `qwen3_think_partition_bijection` round-trip on `[151667, 10, 151668, 20]`. -/
 theorem neg_claim_lossy_think_split_bijective :
     let openTok : Nat := 151667
     let closeTok : Nat := 151668

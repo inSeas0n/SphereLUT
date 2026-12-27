@@ -4233,4 +4233,1251 @@ __global__ void mips_stage2_argmax_kernel(
     if (tid == 0) *out_argmax = si[0];
 }
 
+// ============================================================================
+// 10. SphereLUT v2.3 x EZ-Lattice 64.0 B (8.00x) 3-Zone Fused KV Kernels
+//     * Zero #include, 0 B local-memory register spills (--ptxas-options=-v verified)
+//     * Bit-exact alignment with src/lattice_llm/ezkv_codec.py (profile_id=1):
+//         Zone 0: FP16 sinks [0 .. n_sink)
+//         Zone 1: 64.0 B EZ-body (31 B whole-pair K + 33 B FWHT-128 NV-E8 V)
+//         Zone 2: Rolling FP16 recency ring [rec_start .. seq_len) with slot-pos tags
+//     * Post-k_norm exact R_m*mu_k separation via page/slot RoPE decomposition
+// ============================================================================
+
+__device__ __forceinline__ unsigned char ez_f32_to_ue5m3(float x) {
+    if (!(x > 0.0f)) return 0u;
+    unsigned int bits = __float_as_uint(x);
+    int exp_f32 = (int)((bits >> 23) & 0xFFu) - 127;
+    unsigned int mant_f32 = bits & 0x7FFFFFu;
+    int mant_round = (int)((mant_f32 + 0x80000u) >> 20);
+    if (mant_round >= 8) {
+        mant_round = 0;
+        exp_f32 += 1;
+    }
+    int e_code = exp_f32 + 19;
+    if (e_code <= 0) return 0u;
+    if (e_code >= 31) return 0xFFu;
+    return (unsigned char)(((unsigned int)e_code << 3) | ((unsigned int)mant_round & 7u));
+}
+
+__device__ __forceinline__ float ez_ue5m3_to_f32(unsigned char c) {
+    if (c == 0u) return 0.0f;
+    unsigned int cu = (unsigned int)c;
+    unsigned int e = (cu >> 3) & 0x1Fu;
+    unsigned int m = cu & 7u;
+    unsigned int f_bits = ((e + 108u) << 23) | (m << 20);
+    return __uint_as_float(f_bits);
+}
+
+__device__ __forceinline__ int ez_bfe_s4(unsigned int pk, unsigned int bit_pos) {
+    int res;
+    asm("bfe.s32 %0, %1, %2, 4;" : "=r"(res) : "r"(pk), "r"(bit_pos));
+    return res;
+}
+
+__device__ __forceinline__ float ez_c0_nv_e8_lane(unsigned int sub) {
+    switch (sub) {
+        case 0u: return  128.0f * (1.0f / 1024.0f);
+        case 1u: return  407.0f * (1.0f / 1024.0f);
+        case 2u: return  282.0f * (1.0f / 1024.0f);
+        case 3u: return -281.0f * (1.0f / 1024.0f);
+        case 4u: return -205.0f * (1.0f / 1024.0f);
+        case 5u: return  383.0f * (1.0f / 1024.0f);
+        case 6u: return -507.0f * (1.0f / 1024.0f);
+        default: return  329.0f * (1.0f / 1024.0f);
+    }
+}
+
+__device__ __forceinline__ float ez_d8_cvp_lane8(float x, unsigned int sub, unsigned int grp_mask) {
+    float q = floorf(x + 0.5f);
+    float diff = x - q;
+    int sum_q = (int)q;
+    sum_q += __shfl_xor_sync(grp_mask, sum_q, 1);
+    sum_q += __shfl_xor_sync(grp_mask, sum_q, 2);
+    sum_q += __shfl_xor_sync(grp_mask, sum_q, 4);
+    if ((sum_q & 1) != 0) {
+        float best_ad = fabsf(diff);
+        unsigned int best_j = sub;
+        #pragma unroll
+        for (int off = 1; off <= 4; off <<= 1) {
+            float o_ad = __shfl_xor_sync(grp_mask, best_ad, off);
+            unsigned int o_j = __shfl_xor_sync(grp_mask, best_j, off);
+            if (o_ad > best_ad || (o_ad == best_ad && o_j < best_j)) {
+                best_ad = o_ad;
+                best_j = o_j;
+            }
+        }
+        if (sub == best_j) {
+            q += (diff >= 0.0f) ? 1.0f : -1.0f;
+        }
+    }
+    return q;
+}
+
+__device__ __forceinline__ float ez_e8_cvp_lane8(float x, unsigned int sub, unsigned int grp_mask) {
+    float q0 = ez_d8_cvp_lane8(x, sub, grp_mask);
+    float q1 = ez_d8_cvp_lane8(x - 0.5f, sub, grp_mask) + 0.5f;
+    float e0 = x - q0;
+    float e1 = x - q1;
+    float d0 = e0 * e0;
+    float d1 = e1 * e1;
+    d0 += __shfl_xor_sync(grp_mask, d0, 1);
+    d0 += __shfl_xor_sync(grp_mask, d0, 2);
+    d0 += __shfl_xor_sync(grp_mask, d0, 4);
+    d1 += __shfl_xor_sync(grp_mask, d1, 1);
+    d1 += __shfl_xor_sync(grp_mask, d1, 2);
+    d1 += __shfl_xor_sync(grp_mask, d1, 4);
+    return (d0 <= d1) ? q0 : q1;
+}
+
+__device__ __forceinline__ unsigned short ez_nv_e8_encode_lane8(
+    float x_norm, unsigned int sub, unsigned int grp_base, unsigned int grp_mask, float& out_pt
+) {
+    float c0 = ez_c0_nv_e8_lane(sub);
+    float u = ez_e8_cvp_lane8(x_norm + c0, sub, grp_mask);
+    float qc = ez_e8_cvp_lane8((u - c0) * 0.25f, sub, grp_mask);
+    unsigned int ov = (fabsf(qc) > 1e-4f) ? 1u : 0u;
+    ov |= __shfl_xor_sync(grp_mask, ov, 1);
+    ov |= __shfl_xor_sync(grp_mask, ov, 2);
+    ov |= __shfl_xor_sync(grp_mask, ov, 4);
+    if (ov != 0u) {
+        float lo = 0.0f;
+        float hi = 1.0f;
+        float best_u = ez_e8_cvp_lane8(c0, sub, grp_mask);
+        #pragma unroll
+        for (int it = 0; it < 7; ++it) {
+            float mid = 0.5f * (lo + hi);
+            float u_try = ez_e8_cvp_lane8(x_norm * mid + c0, sub, grp_mask);
+            float qc_try = ez_e8_cvp_lane8((u_try - c0) * 0.25f, sub, grp_mask);
+            unsigned int bad = (fabsf(qc_try) > 1e-4f) ? 1u : 0u;
+            bad |= __shfl_xor_sync(grp_mask, bad, 1);
+            bad |= __shfl_xor_sync(grp_mask, bad, 2);
+            bad |= __shfl_xor_sync(grp_mask, bad, 4);
+            if (bad == 0u) {
+                best_u = u_try;
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        u = best_u;
+    }
+    out_pt = u - c0;
+
+    float u7 = __shfl_sync(grp_mask, u, (int)(grp_base + 7u));
+    float suf = 0.0f;
+    #pragma unroll
+    for (unsigned int j = 0u; j < 7u; ++j) {
+        float uj = __shfl_sync(grp_mask, u, (int)(grp_base + j));
+        if (j >= sub) suf += uj;
+    }
+    int k_lane;
+    if (sub == 7u) {
+        k_lane = (int)floorf(2.0f * u7 + 0.5f);
+    } else if (sub == 0u) {
+        k_lane = (int)floorf((suf - 7.0f * u7) * 0.5f + 0.5f);
+    } else {
+        k_lane = (int)floorf(suf - (float)(7u - sub) * u7 + 0.5f);
+    }
+    unsigned int code = ((unsigned int)(k_lane & 3)) << (2u * sub);
+    code |= __shfl_xor_sync(grp_mask, code, 1);
+    code |= __shfl_xor_sync(grp_mask, code, 2);
+    code |= __shfl_xor_sync(grp_mask, code, 4);
+    return (unsigned short)code;
+}
+
+__device__ __forceinline__ float ez_block_sum_128(float v, unsigned int tid, float* s_red) {
+    v = warp_reduce_sum(v);
+    if ((tid & 31u) == 0u) s_red[tid >> 5] = v;
+    __syncthreads();
+    float tot = s_red[0] + s_red[1] + s_red[2] + s_red[3];
+    __syncthreads();
+    return tot;
+}
+
+__device__ __forceinline__ float ez_block_max_128(float v, unsigned int tid, float* s_red) {
+    v = warp_reduce_max(v);
+    if ((tid & 31u) == 0u) s_red[tid >> 5] = v;
+    __syncthreads();
+    float m = fmaxf(fmaxf(s_red[0], s_red[1]), fmaxf(s_red[2], s_red[3]));
+    __syncthreads();
+    return m;
+}
+
+__device__ __forceinline__ float ez_fwht128_reg(float v, unsigned int tid, float* s_tmp) {
+    #pragma unroll
+    for (int s = 1; s <= 16; s <<= 1) {
+        float p = __shfl_xor_sync(0xFFFFFFFFu, v, s);
+        v = ((tid & (unsigned int)s) == 0u) ? (v + p) : (p - v);
+    }
+    s_tmp[tid] = v;
+    __syncthreads();
+    {
+        float p = s_tmp[tid ^ 32u];
+        v = ((tid & 32u) == 0u) ? (v + p) : (p - v);
+    }
+    __syncthreads();
+    s_tmp[tid] = v;
+    __syncthreads();
+    {
+        float p = s_tmp[tid ^ 64u];
+        v = ((tid & 64u) == 0u) ? (v + p) : (p - v);
+    }
+    __syncthreads();
+    return v * 0.08838834764831845f;
+}
+
+// Shared CTA device helper: encode one KV head at `pos` into 3-zone EZ-Lattice 64.0 B cache.
+// Caller has already placed post-k_norm post-RoPE Key in `s_k_post[128]` and raw Value in `s_v_raw[128]`.
+__device__ __forceinline__ void ezkv_encode_kv_head_cta(
+    int kh,
+    int pos,
+    int max_ctx,
+    int sink_tokens,
+    int rec_tokens,
+    int rec_ring_mask,
+    float* s_k_post,
+    float* s_v_raw,
+    float* s_red,
+    float* s_e8_cb,
+    const float* __restrict__ mu_k_pre,          // [H_kv, 128]
+    const unsigned char* __restrict__ perm_pairs,// [H_kv, 64]
+    const float* __restrict__ rope_cos,          // [max_ctx, 64]
+    const float* __restrict__ rope_sin,          // [max_ctx, 64]
+    const float* __restrict__ e8q_cb,            // [256, 8]
+    unsigned short* __restrict__ k_sink,         // [H_kv, sink, 128]
+    unsigned short* __restrict__ v_sink,         // [H_kv, sink, 128]
+    unsigned short* __restrict__ k_rec,          // [H_kv, R_ring, 128]
+    unsigned short* __restrict__ v_rec,          // [H_kv, R_ring, 128]
+    int* __restrict__ rec_slot_pos,              // [R_ring]
+    unsigned char* __restrict__ k_top_packed,    // [H_kv, max_ctx, 8]
+    unsigned short* __restrict__ k_nve8_codes,   // [H_kv, max_ctx, 6]
+    unsigned char* __restrict__ k_e8q_codes,     // [H_kv, max_ctx, 8]
+    unsigned short* __restrict__ v_nve8_codes,   // [H_kv, max_ctx, 16]
+    unsigned int* __restrict__ kv_scales_u32     // [H_kv, max_ctx] (4 x UE5M3)
+) {
+    const unsigned int tid = threadIdx.x;
+    const unsigned int lane = tid & 31u;
+    const unsigned int sub = tid & 7u;
+    const unsigned int grp_base = lane & 24u;
+    const unsigned int grp_mask = 0xFFu << grp_base;
+
+    // Zone 0: FP16 Attention Sinks
+    if (pos < sink_tokens) {
+        unsigned long long soff = ((unsigned long long)kh * (unsigned long long)sink_tokens + (unsigned long long)pos) * 128ULL;
+        k_sink[soff + tid] = f32_to_fp16(s_k_post[tid]);
+        v_sink[soff + tid] = f32_to_fp16(s_v_raw[tid]);
+        return;
+    }
+
+    // Zone 2: Rolling FP16 Recency Ring (power-of-2 ring >= R + 128 -> zero batch/rollback races)
+    if (rec_tokens > 0) {
+        int rslot = pos & rec_ring_mask;
+        unsigned long long roff = ((unsigned long long)kh * (unsigned long long)(rec_ring_mask + 1) + (unsigned long long)rslot) * 128ULL;
+        k_rec[roff + tid] = f32_to_fp16(s_k_post[tid]);
+        v_rec[roff + tid] = f32_to_fp16(s_v_raw[tid]);
+        if (kh == 0 && tid == 0u) {
+            rec_slot_pos[rslot] = pos;
+        }
+    }
+
+    // Stage E8Q codebook [256, 8] -> padded SMEM [256, 9]
+    for (unsigned int i = tid; i < 2048u; i += 128u) {
+        s_e8_cb[(i >> 3) * 9u + (i & 7u)] = e8q_cb[i];
+    }
+    // Barrier required before tid<64 mutates s_k_post[64..127] so warps 2-3 finish reading s_k_post for k_rec!
+    __syncthreads();
+
+    // Subtract exact R_m * mu_k_pre in-place into s_k_post
+    const float* mu_h = mu_k_pre + (unsigned long long)kh * 128ULL;
+    if (tid < 64u) {
+        float cm = rope_cos[(unsigned long long)pos * 64ULL + tid];
+        float sm = rope_sin[(unsigned long long)pos * 64ULL + tid];
+        float ma = mu_h[tid];
+        float mb = mu_h[tid + 64u];
+        s_k_post[tid]       -= __fmaf_rn(ma, cm, -mb * sm);
+        s_k_post[tid + 64u] -= __fmaf_rn(mb, cm,  ma * sm);
+    }
+    __syncthreads();
+
+    // Whole-pair permutation: rank r -> (p, p + 64)
+    const unsigned char* perm_h = perm_pairs + (unsigned long long)kh * 64ULL;
+    unsigned int orig_p = (unsigned int)perm_h[tid >> 1];
+    unsigned int orig_d = orig_p + ((tid & 1u) ? 64u : 0u);
+    float zk = s_k_post[orig_d];
+
+    const unsigned long long slot = (unsigned long long)kh * (unsigned long long)max_ctx + (unsigned long long)pos;
+
+    // Band K1 (dims 0..15): symmetric INT4 + UE5M3
+    unsigned char sc_k1 = 0u;
+    {
+        float amax = ez_block_max_128((tid < 16u) ? fabsf(zk) : 0.0f, tid, s_red);
+        if (amax < 1e-6f) amax = 1e-6f;
+        sc_k1 = ez_f32_to_ue5m3(amax);
+        float sc_q = ez_ue5m3_to_f32(sc_k1);
+        if (sc_q < 1e-6f) sc_q = 1e-6f;
+        if (tid < 16u) {
+            float qf = floorf((zk / sc_q) * 7.0f + 0.5f);
+            qf = fminf(fmaxf(qf, -7.0f), 7.0f);
+            unsigned int nib = (unsigned int)((int)qf + 8) & 0xFu;
+            unsigned int odd_nib = __shfl_xor_sync(0x0000FFFFu, nib, 1);
+            if ((tid & 1u) == 0u) {
+                k_top_packed[slot * 8ULL + (tid >> 1)] = (unsigned char)(nib | (odd_nib << 4));
+            }
+        }
+    }
+
+    // Band K2 (dims 16..63, 6 blocks x 8D): bijective NV-E8 + UE5M3
+    unsigned char sc_k2 = 0u;
+    {
+        float in_k2 = (tid >= 16u && tid < 64u) ? zk : 0.0f;
+        float ss_k2 = ez_block_sum_128(in_k2 * in_k2, tid, s_red);
+        float rms_k2 = sqrtf(ss_k2 * (1.0f / 48.0f));
+        if (rms_k2 < 1e-6f) rms_k2 = 1e-6f;
+        float pt_k2 = 0.0f;
+        if (tid >= 16u && tid < 64u) {
+            unsigned short code = ez_nv_e8_encode_lane8(in_k2 / rms_k2, sub, grp_base, grp_mask, pt_k2);
+            if (sub == 0u) {
+                k_nve8_codes[slot * 6ULL + ((tid - 16u) >> 3)] = code;
+            }
+        }
+        float num_k2 = ez_block_sum_128(in_k2 * pt_k2, tid, s_red);
+        float den_k2 = ez_block_sum_128(pt_k2 * pt_k2, tid, s_red);
+        float alpha_k2 = (den_k2 > 1e-8f && num_k2 > 0.0f) ? (num_k2 / den_k2) : 0.0f;
+        sc_k2 = ez_f32_to_ue5m3(alpha_k2);
+    }
+
+    // Band K3 (dims 64..127, 8 blocks x 8D): spherical E8Q + UE5M3
+    unsigned char sc_k3 = 0u;
+    {
+        float in_k3 = (tid >= 64u) ? zk : 0.0f;
+        float pt_k3 = 0.0f;
+        if (tid >= 64u) {
+            float best_dot = -1e30f;
+            unsigned int best_id = 0u;
+            #pragma unroll 4
+            for (unsigned int cw = 0u; cw < 256u; ++cw) {
+                float d = in_k3 * s_e8_cb[cw * 9u + sub];
+                d += __shfl_xor_sync(grp_mask, d, 1);
+                d += __shfl_xor_sync(grp_mask, d, 2);
+                d += __shfl_xor_sync(grp_mask, d, 4);
+                if (d > best_dot) {
+                    best_dot = d;
+                    best_id = cw;
+                }
+            }
+            pt_k3 = s_e8_cb[best_id * 9u + sub];
+            if (sub == 0u) {
+                k_e8q_codes[slot * 8ULL + ((tid - 64u) >> 3)] = (unsigned char)best_id;
+            }
+        }
+        float num_k3 = ez_block_sum_128(in_k3 * pt_k3, tid, s_red);
+        float den_k3 = ez_block_sum_128(pt_k3 * pt_k3, tid, s_red);
+        float alpha_k3 = (den_k3 > 1e-8f && num_k3 > 0.0f) ? (num_k3 / den_k3) : 0.0f;
+        sc_k3 = ez_f32_to_ue5m3(alpha_k3);
+    }
+
+    // Value Path (dims 0..127): normalized FWHT-128 + bijective NV-E8 + UE5M3
+    unsigned char sc_v = 0u;
+    {
+        float zv = ez_fwht128_reg(s_v_raw[tid], tid, s_k_post);
+        float ss_v = ez_block_sum_128(zv * zv, tid, s_red);
+        float rms_v = sqrtf(ss_v * (1.0f / 128.0f));
+        if (rms_v < 1e-6f) rms_v = 1e-6f;
+        float pt_v = 0.0f;
+        unsigned short vc = ez_nv_e8_encode_lane8(zv / rms_v, sub, grp_base, grp_mask, pt_v);
+        if (sub == 0u) {
+            v_nve8_codes[slot * 16ULL + (tid >> 3)] = vc;
+        }
+        float num_v = ez_block_sum_128(zv * pt_v, tid, s_red);
+        float den_v = ez_block_sum_128(pt_v * pt_v, tid, s_red);
+        float alpha_v = (den_v > 1e-8f && num_v > 0.0f) ? (num_v / den_v) : 0.0f;
+        sc_v = ez_f32_to_ue5m3(alpha_v);
+    }
+
+    if (tid == 0u) {
+        kv_scales_u32[slot] = (unsigned int)sc_k1
+                            | ((unsigned int)sc_k2 << 8)
+                            | ((unsigned int)sc_k3 << 16)
+                            | ((unsigned int)sc_v  << 24);
+    }
+}
+
+// Kernel 1/5: Single-token QK-RMSNorm + RoPE + 3-Zone EZ-Lattice 64.0 B KV write (CUDA-Graph safe!)
+// Grid: (num_q_heads + num_kv_heads, 1, 1), Block: 128
+__global__ void rope_write_ezkv_single_kernel(
+    float* __restrict__ qkv,
+    const float* __restrict__ q_norm,
+    const float* __restrict__ k_norm,
+    float rms_eps,
+    const float* __restrict__ rope_cos,
+    const float* __restrict__ rope_sin,
+    const float* __restrict__ mu_k_pre,
+    const unsigned char* __restrict__ perm_pairs,
+    const float* __restrict__ e8q_cb,
+    unsigned short* __restrict__ k_sink,
+    unsigned short* __restrict__ v_sink,
+    unsigned short* __restrict__ k_rec,
+    unsigned short* __restrict__ v_rec,
+    int* __restrict__ rec_slot_pos,
+    unsigned char* __restrict__ k_top_packed,
+    unsigned short* __restrict__ k_nve8_codes,
+    unsigned char* __restrict__ k_e8q_codes,
+    unsigned short* __restrict__ v_nve8_codes,
+    unsigned int* __restrict__ kv_scales_u32,
+    const int* __restrict__ d_pos,
+    int num_q_heads,
+    int num_kv_heads,
+    int max_ctx,
+    int sink_tokens,
+    int rec_tokens,
+    int rec_ring_mask
+) {
+    int h = blockIdx.x;
+    unsigned int tid = threadIdx.x;
+    int pos = *d_pos;
+    __shared__ float s_k_post[128];
+    __shared__ float s_v_raw[128];
+    __shared__ float s_red[4];
+    __shared__ float s_e8_cb[256 * 9];
+
+    if (h < num_q_heads) {
+        float* qh = qkv + h * 128;
+        if (q_norm != nullptr) {
+            float xv = qh[tid];
+            float ss = ez_block_sum_128(xv * xv, tid, s_red);
+            float inv_rms = rsqrtf(ss * (1.0f / 128.0f) + rms_eps);
+            s_k_post[tid] = xv * inv_rms * q_norm[tid];
+            __syncthreads();
+            if (tid < 64u) {
+                float c = rope_cos[(unsigned long long)pos * 64ULL + tid];
+                float s = rope_sin[(unsigned long long)pos * 64ULL + tid];
+                float x0 = s_k_post[tid], x1 = s_k_post[tid + 64u];
+                qh[tid]       = x0 * c - x1 * s;
+                qh[tid + 64u] = x1 * c + x0 * s;
+            }
+        } else if (tid < 64u) {
+            float c = rope_cos[(unsigned long long)pos * 64ULL + tid];
+            float s = rope_sin[(unsigned long long)pos * 64ULL + tid];
+            float x0 = qh[tid], x1 = qh[tid + 64u];
+            qh[tid]       = x0 * c - x1 * s;
+            qh[tid + 64u] = x1 * c + x0 * s;
+        }
+        return;
+    }
+
+    int kh = h - num_q_heads;
+    if (kh >= num_kv_heads) return;
+    int q_dim = num_q_heads * 128;
+    int kv_dim = num_kv_heads * 128;
+    const float* ks = qkv + q_dim + kh * 128;
+    const float* vs = qkv + q_dim + kv_dim + kh * 128;
+
+    s_v_raw[tid] = vs[tid];
+    if (k_norm != nullptr) {
+        float xv = ks[tid];
+        float ss = ez_block_sum_128(xv * xv, tid, s_red);
+        float inv_rms = rsqrtf(ss * (1.0f / 128.0f) + rms_eps);
+        s_k_post[tid] = xv * inv_rms * k_norm[tid];
+        __syncthreads();
+        if (tid < 64u) {
+            float c = rope_cos[(unsigned long long)pos * 64ULL + tid];
+            float s = rope_sin[(unsigned long long)pos * 64ULL + tid];
+            float x0 = s_k_post[tid], x1 = s_k_post[tid + 64u];
+            s_k_post[tid]       = x0 * c - x1 * s;
+            s_k_post[tid + 64u] = x1 * c + x0 * s;
+        }
+    } else if (tid < 64u) {
+        float c = rope_cos[(unsigned long long)pos * 64ULL + tid];
+        float s = rope_sin[(unsigned long long)pos * 64ULL + tid];
+        float x0 = ks[tid], x1 = ks[tid + 64u];
+        s_k_post[tid]       = x0 * c - x1 * s;
+        s_k_post[tid + 64u] = x1 * c + x0 * s;
+    }
+    __syncthreads();
+
+    ezkv_encode_kv_head_cta(
+        kh, pos, max_ctx, sink_tokens, rec_tokens, rec_ring_mask,
+        s_k_post, s_v_raw, s_red, s_e8_cb,
+        mu_k_pre, perm_pairs, rope_cos, rope_sin, e8q_cb,
+        k_sink, v_sink, k_rec, v_rec, rec_slot_pos,
+        k_top_packed, k_nve8_codes, k_e8q_codes, v_nve8_codes, kv_scales_u32);
+}
+
+// Kernel 2/5: Batched prefill / speculative K+1 verify QK-RMSNorm + RoPE + 3-Zone EZ-Lattice write
+// Grid: (num_q_heads + num_kv_heads, n_tok, 1), Block: 128
+__global__ void rope_write_ezkv_batch_kernel(
+    float* __restrict__ qkv,
+    const float* __restrict__ q_norm,
+    const float* __restrict__ k_norm,
+    float rms_eps,
+    const float* __restrict__ rope_cos,
+    const float* __restrict__ rope_sin,
+    const float* __restrict__ mu_k_pre,
+    const unsigned char* __restrict__ perm_pairs,
+    const float* __restrict__ e8q_cb,
+    unsigned short* __restrict__ k_sink,
+    unsigned short* __restrict__ v_sink,
+    unsigned short* __restrict__ k_rec,
+    unsigned short* __restrict__ v_rec,
+    int* __restrict__ rec_slot_pos,
+    unsigned char* __restrict__ k_top_packed,
+    unsigned short* __restrict__ k_nve8_codes,
+    unsigned char* __restrict__ k_e8q_codes,
+    unsigned short* __restrict__ v_nve8_codes,
+    unsigned int* __restrict__ kv_scales_u32,
+    const int* __restrict__ d_pos0,
+    int n_tok,
+    int num_q_heads,
+    int num_kv_heads,
+    int max_ctx,
+    int sink_tokens,
+    int rec_tokens,
+    int rec_ring_mask
+) {
+    int h = blockIdx.x;
+    int tok = blockIdx.y;
+    if (tok >= n_tok) return;
+    unsigned int tid = threadIdx.x;
+    int pos = (*d_pos0) + tok;
+    __shared__ float s_k_post[128];
+    __shared__ float s_v_raw[128];
+    __shared__ float s_red[4];
+    __shared__ float s_e8_cb[256 * 9];
+
+    int q_dim = num_q_heads * 128;
+    int kv_dim = num_kv_heads * 128;
+    float* qkv_t = qkv + (unsigned long long)tok * (unsigned long long)(q_dim + 2 * kv_dim);
+
+    if (h < num_q_heads) {
+        float* qh = qkv_t + h * 128;
+        if (q_norm != nullptr) {
+            float xv = qh[tid];
+            float ss = ez_block_sum_128(xv * xv, tid, s_red);
+            float inv_rms = rsqrtf(ss * (1.0f / 128.0f) + rms_eps);
+            s_k_post[tid] = xv * inv_rms * q_norm[tid];
+            __syncthreads();
+            if (tid < 64u) {
+                float c = rope_cos[(unsigned long long)pos * 64ULL + tid];
+                float s = rope_sin[(unsigned long long)pos * 64ULL + tid];
+                float x0 = s_k_post[tid], x1 = s_k_post[tid + 64u];
+                qh[tid]       = x0 * c - x1 * s;
+                qh[tid + 64u] = x1 * c + x0 * s;
+            }
+        } else if (tid < 64u) {
+            float c = rope_cos[(unsigned long long)pos * 64ULL + tid];
+            float s = rope_sin[(unsigned long long)pos * 64ULL + tid];
+            float x0 = qh[tid], x1 = qh[tid + 64u];
+            qh[tid]       = x0 * c - x1 * s;
+            qh[tid + 64u] = x1 * c + x0 * s;
+        }
+        return;
+    }
+
+    int kh = h - num_q_heads;
+    if (kh >= num_kv_heads) return;
+    const float* ks = qkv_t + q_dim + kh * 128;
+    const float* vs = qkv_t + q_dim + kv_dim + kh * 128;
+
+    s_v_raw[tid] = vs[tid];
+    if (k_norm != nullptr) {
+        float xv = ks[tid];
+        float ss = ez_block_sum_128(xv * xv, tid, s_red);
+        float inv_rms = rsqrtf(ss * (1.0f / 128.0f) + rms_eps);
+        s_k_post[tid] = xv * inv_rms * k_norm[tid];
+        __syncthreads();
+        if (tid < 64u) {
+            float c = rope_cos[(unsigned long long)pos * 64ULL + tid];
+            float s = rope_sin[(unsigned long long)pos * 64ULL + tid];
+            float x0 = s_k_post[tid], x1 = s_k_post[tid + 64u];
+            s_k_post[tid]       = x0 * c - x1 * s;
+            s_k_post[tid + 64u] = x1 * c + x0 * s;
+        }
+    } else if (tid < 64u) {
+        float c = rope_cos[(unsigned long long)pos * 64ULL + tid];
+        float s = rope_sin[(unsigned long long)pos * 64ULL + tid];
+        float x0 = ks[tid], x1 = ks[tid + 64u];
+        s_k_post[tid]       = x0 * c - x1 * s;
+        s_k_post[tid + 64u] = x1 * c + x0 * s;
+    }
+    __syncthreads();
+
+    ezkv_encode_kv_head_cta(
+        kh, pos, max_ctx, sink_tokens, rec_tokens, rec_ring_mask,
+        s_k_post, s_v_raw, s_red, s_e8_cb,
+        mu_k_pre, perm_pairs, rope_cos, rope_sin, e8q_cb,
+        k_sink, v_sink, k_rec, v_rec, rec_slot_pos,
+        k_top_packed, k_nve8_codes, k_e8q_codes, v_nve8_codes, kv_scales_u32);
+}
+
+}  // extern "C"
+
+// Shared G-head GQA 3-Zone FlashDecoding Core for EZ-Lattice 64.0 B KV (0 B spills across G in {1,2,4,5,7,8}!)
+// Processes ALL G query heads sharing 1 KV head in a single 128-thread CTA:
+//   - R_m * mu_k_pre RoPE cos/sin computed ONCE, dotted across all G heads (5x on Qwen3-14B, 7x on Qwen2.5-7B!)
+//   - K1 (INT4), K2 (NV-E8 256 KiB LUT), K3 (E8Q 8 KiB L1), V (NV-E8 256 KiB LUT) decoded ONCE per token across G heads!
+//   - Pure Zone-1 fast path skips FP16/recency branches on >99% of long-context tiles.
+//   - Exact linear inverse FWHT-128 applied ONCE per Q-head at split epilogue.
+template <int G>
+__device__ __forceinline__ void gqa_ezkv_flash_core_g(
+    const float* __restrict__ q_base_ptr,   // [G, 128] post-RoPE query vectors for KV head kh
+    int kh,
+    int seq_len,
+    int p0,
+    int p1,
+    int max_ctx,
+    int sink_tokens,
+    int rec_tokens,
+    int rec_ring_mask,
+    const float* __restrict__ mu_k_pre,
+    const unsigned char* __restrict__ perm_pairs,
+    const float* __restrict__ page_cos,
+    const float* __restrict__ page_sin,
+    const float* __restrict__ slot_cos_T,
+    const float* __restrict__ slot_sin_T,
+    const unsigned int* __restrict__ nv_e8_lut_u32,
+    const float* __restrict__ e8q_cb,
+    const unsigned short* __restrict__ k_sink,
+    const unsigned short* __restrict__ v_sink,
+    const unsigned short* __restrict__ k_rec,
+    const unsigned short* __restrict__ v_rec,
+    const int* __restrict__ rec_slot_pos,
+    const unsigned char* __restrict__ k_top_packed,
+    const unsigned short* __restrict__ k_nve8_codes,
+    const unsigned char* __restrict__ k_e8q_codes,
+    const unsigned short* __restrict__ v_nve8_codes,
+    const unsigned int* __restrict__ kv_scales_u32,
+    float (&out_o_tid)[G],
+    float (&out_m)[G],
+    float (&out_l)[G]
+) {
+    const unsigned int tid = threadIdx.x;
+    const unsigned int lane = tid & 31u;
+    const unsigned int wid = tid >> 5;
+    const int s0 = p0 << 4;
+    const int s1 = ((p1 << 4) < seq_len) ? (p1 << 4) : seq_len;
+    if (s0 >= s1) {
+        #pragma unroll
+        for (int g = 0; g < G; ++g) {
+            out_o_tid[g] = 0.0f;
+            out_m[g] = -1e30f;
+            out_l[g] = 0.0f;
+        }
+        return;
+    }
+
+    union EzTileUnion {
+        float2 pg_cs[8 * 65];
+        unsigned short vc[128 * 16];
+    };
+    __shared__ __align__(16) float s_q_raw[G * 128];
+    __shared__ __align__(16) float s_q_perm[G * 128];
+    __shared__ __align__(8) float2 s_bias_cs[64 * G];
+    __shared__ __align__(16) float s_tile_wv[G * 128];
+    __shared__ __align__(16) EzTileUnion s_tu;
+    __shared__ float s_red[G * 4];
+    __shared__ unsigned char s_zone[128];
+    __shared__ int s_flags[2];
+
+    const float* mu_h = mu_k_pre + (unsigned long long)kh * 128ULL;
+    const unsigned char* perm_h = perm_pairs + (unsigned long long)kh * 64ULL;
+
+    #pragma unroll
+    for (int g = 0; g < G; ++g) {
+        s_q_raw[g * 128 + (int)tid] = q_base_ptr[(unsigned long long)g * 128ULL + (unsigned long long)tid];
+    }
+    __syncthreads();
+
+    if (tid < 64u) {
+        float m0 = mu_h[tid];
+        float m1 = mu_h[tid + 64u];
+        #pragma unroll
+        for (int g = 0; g < G; ++g) {
+            float q0 = s_q_raw[g * 128 + (int)tid];
+            float q1 = s_q_raw[g * 128 + (int)tid + 64];
+            s_bias_cs[(int)tid * G + g] = make_float2(
+                __fmaf_rn(q0, m0, q1 * m1),
+                __fmaf_rn(q1, m0, -q0 * m1));
+        }
+    }
+    {
+        unsigned int op = (unsigned int)perm_h[tid >> 1] + ((tid & 1u) ? 64u : 0u);
+        #pragma unroll
+        for (int g = 0; g < G; ++g) {
+            s_q_perm[g * 128 + (int)tid] = s_q_raw[g * 128 + (int)op];
+        }
+    }
+    __syncthreads();
+
+    const int n_sink = (seq_len < sink_tokens) ? seq_len : sink_tokens;
+    const int rec_start_raw = seq_len - rec_tokens;
+    const int rec_start = (rec_start_raw > n_sink) ? rec_start_raw : n_sink;
+    const unsigned long long kh_u = (unsigned long long)kh;
+    const unsigned long long max_ctx_u = (unsigned long long)max_ctx;
+    const unsigned long long rec_ring_u = (unsigned long long)(rec_ring_mask + 1);
+
+    const unsigned short* ks_base = k_sink + kh_u * (unsigned long long)sink_tokens * 128ULL;
+    const unsigned short* vs_base = v_sink + kh_u * (unsigned long long)sink_tokens * 128ULL;
+    const unsigned short* kr_base = (rec_tokens > 0) ? (k_rec + kh_u * rec_ring_u * 128ULL) : nullptr;
+    const unsigned short* vr_base = (rec_tokens > 0) ? (v_rec + kh_u * rec_ring_u * 128ULL) : nullptr;
+    const unsigned char* k1_base = k_top_packed + kh_u * max_ctx_u * 8ULL;
+    const unsigned short* k2_base = k_nve8_codes + kh_u * max_ctx_u * 6ULL;
+    const unsigned char* k3_base = k_e8q_codes + kh_u * max_ctx_u * 8ULL;
+    const unsigned short* v2_base = v_nve8_codes + kh_u * max_ctx_u * 16ULL;
+    const unsigned int* sc_base = kv_scales_u32 + kh_u * max_ctx_u;
+    const float4* e8_cb_f4 = reinterpret_cast<const float4*>(e8q_cb);
+
+    const unsigned int d_blk = tid >> 3;
+    const unsigned int d_sub = tid & 7u;
+    const unsigned int bit_pos = d_sub << 2;
+    const float neg_c0 = -ez_c0_nv_e8_lane(d_sub);
+    const int pg_loc = (int)(tid >> 4);
+    const int sl_loc = (int)(tid & 15u);
+
+    float m_run[G];
+    float l_run[G];
+    float o_fp16[G];
+    float o_ez_rot[G];
+    #pragma unroll
+    for (int g = 0; g < G; ++g) {
+        m_run[g] = -1e30f;
+        l_run[g] = 0.0f;
+        o_fp16[g] = 0.0f;
+        o_ez_rot[g] = 0.0f;
+    }
+
+    for (int pg0 = p0; pg0 < p1; pg0 += 8) {
+        const int n_pg = (p1 - pg0 < 8) ? (p1 - pg0) : 8;
+        const int t_base = pg0 << 4;
+        const int t_end = (((pg0 + n_pg) << 4) < seq_len) ? ((pg0 + n_pg) << 4) : seq_len;
+        const int tile_len = t_end - t_base;
+        const bool pure_ez = (t_base >= n_sink) && (rec_tokens == 0 || t_end <= rec_start);
+
+        if (!pure_ez && tid < 2u) s_flags[tid] = 0;
+        const int n_cs = n_pg * 64;
+        for (int i = (int)tid; i < n_cs; i += 128) {
+            int pi = i >> 6;
+            int ji = i & 63;
+            unsigned long long gidx = (unsigned long long)(pg0 + pi) * 64ULL + (unsigned long long)ji;
+            s_tu.pg_cs[pi * 65 + ji] = make_float2(__ldg(&page_cos[gidx]), __ldg(&page_sin[gidx]));
+        }
+        __syncthreads();
+
+        const int s = t_base + (int)tid;
+        int zone = -1;
+        if (s < t_end) {
+            if (pure_ez) {
+                zone = 1;
+            } else if (s < n_sink) {
+                zone = 0;
+            } else if (rec_tokens > 0 && s >= rec_start && __ldg(&rec_slot_pos[s & rec_ring_mask]) == s) {
+                zone = 2;
+            } else {
+                zone = 1;
+            }
+        }
+        if (!pure_ez) s_zone[tid] = (unsigned char)(zone + 1);
+
+        float dot[G];
+        #pragma unroll
+        for (int g = 0; g < G; ++g) dot[g] = -1e30f;
+        float my_v_sc = 0.0f;
+
+        if (zone == 1) {
+            if (!pure_ez) s_flags[1] = 1;
+            #pragma unroll
+            for (int g = 0; g < G; ++g) dot[g] = 0.0f;
+
+            unsigned int sc_pk = __ldg(&sc_base[s]);
+            float k1_sc = ez_ue5m3_to_f32((unsigned char)(sc_pk & 0xFFu)) * (1.0f / 7.0f);
+            float k2_sc = ez_ue5m3_to_f32((unsigned char)((sc_pk >> 8) & 0xFFu));
+            float k3_sc = ez_ue5m3_to_f32((unsigned char)((sc_pk >> 16) & 0xFFu));
+            my_v_sc = ez_ue5m3_to_f32((unsigned char)((sc_pk >> 24) & 0xFFu));
+
+            // 1. Exact R_m * mu_k_pre bias dot (cos/sin computed ONCE, dotted across all G heads!)
+            {
+                const float2* pcs = s_tu.pg_cs + pg_loc * 65;
+                #pragma unroll 4
+                for (int j = 0; j < 64; ++j) {
+                    float2 p = pcs[j];
+                    float cb = __ldg(&slot_cos_T[j * 16 + sl_loc]);
+                    float sb = __ldg(&slot_sin_T[j * 16 + sl_loc]);
+                    float cm = __fmaf_rn(p.x, cb, -p.y * sb);
+                    float sm = __fmaf_rn(p.y, cb,  p.x * sb);
+                    const float2* bp = s_bias_cs + j * G;
+                    #pragma unroll
+                    for (int g = 0; g < G; ++g) {
+                        float2 bcs = bp[g];
+                        dot[g] = __fmaf_rn(bcs.x, cm, dot[g]);
+                        dot[g] = __fmaf_rn(bcs.y, sm, dot[g]);
+                    }
+                }
+            }
+
+            // 2. Band K1: 16 dims symmetric INT4 (1 uint2 load, decoded ONCE across G heads!)
+            {
+                uint2 pk = __ldg(reinterpret_cast<const uint2*>(k1_base + (unsigned long long)s * 8ULL));
+                #pragma unroll
+                for (int w = 0; w < 2; ++w) {
+                    unsigned int uw = (w == 0) ? pk.x : pk.y;
+                    float q0 = (float)((int)( uw        & 0xFu) - 8) * k1_sc;
+                    float q1 = (float)((int)((uw >>  4) & 0xFu) - 8) * k1_sc;
+                    float q2 = (float)((int)((uw >>  8) & 0xFu) - 8) * k1_sc;
+                    float q3 = (float)((int)((uw >> 12) & 0xFu) - 8) * k1_sc;
+                    float q4 = (float)((int)((uw >> 16) & 0xFu) - 8) * k1_sc;
+                    float q5 = (float)((int)((uw >> 20) & 0xFu) - 8) * k1_sc;
+                    float q6 = (float)((int)((uw >> 24) & 0xFu) - 8) * k1_sc;
+                    float q7 = (float)((int)((uw >> 28) & 0xFu) - 8) * k1_sc;
+                    int q_off = w << 3;
+                    #pragma unroll
+                    for (int g = 0; g < G; ++g) {
+                        const float4* q4p = reinterpret_cast<const float4*>(s_q_perm + g * 128 + q_off);
+                        float4 qa = q4p[0];
+                        float4 qb = q4p[1];
+                        float a = dot[g];
+                        a = __fmaf_rn(qa.x, q0, a);
+                        a = __fmaf_rn(qa.y, q1, a);
+                        a = __fmaf_rn(qa.z, q2, a);
+                        a = __fmaf_rn(qa.w, q3, a);
+                        a = __fmaf_rn(qb.x, q4, a);
+                        a = __fmaf_rn(qb.y, q5, a);
+                        a = __fmaf_rn(qb.z, q6, a);
+                        a = __fmaf_rn(qb.w, q7, a);
+                        dot[g] = a;
+                    }
+                }
+            }
+
+            // 3. Band K2: 48 dims (6 x 8D) bijective NV-E8 (LUT lookup ONCE, dotted across G heads!)
+            {
+                const unsigned short* k2p = k2_base + (unsigned long long)s * 6ULL;
+                const float k2_h = 0.5f * k2_sc;
+                #pragma unroll
+                for (int b = 0; b < 6; ++b) {
+                    unsigned int pk = __ldg(&nv_e8_lut_u32[__ldg(&k2p[b])]);
+                    float c0 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk,  0u), k2_sc * (-128.0f * (1.0f / 1024.0f)));
+                    float c1 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk,  4u), k2_sc * (-407.0f * (1.0f / 1024.0f)));
+                    float c2 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk,  8u), k2_sc * (-282.0f * (1.0f / 1024.0f)));
+                    float c3 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk, 12u), k2_sc * ( 281.0f * (1.0f / 1024.0f)));
+                    float c4 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk, 16u), k2_sc * ( 205.0f * (1.0f / 1024.0f)));
+                    float c5 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk, 20u), k2_sc * (-383.0f * (1.0f / 1024.0f)));
+                    float c6 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk, 24u), k2_sc * ( 507.0f * (1.0f / 1024.0f)));
+                    float c7 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk, 28u), k2_sc * (-329.0f * (1.0f / 1024.0f)));
+                    int q_off = 16 + (b << 3);
+                    #pragma unroll
+                    for (int g = 0; g < G; ++g) {
+                        const float4* q4p = reinterpret_cast<const float4*>(s_q_perm + g * 128 + q_off);
+                        float4 qa = q4p[0];
+                        float4 qb = q4p[1];
+                        float a = dot[g];
+                        a = __fmaf_rn(qa.x, c0, a);
+                        a = __fmaf_rn(qa.y, c1, a);
+                        a = __fmaf_rn(qa.z, c2, a);
+                        a = __fmaf_rn(qa.w, c3, a);
+                        a = __fmaf_rn(qb.x, c4, a);
+                        a = __fmaf_rn(qb.y, c5, a);
+                        a = __fmaf_rn(qb.z, c6, a);
+                        a = __fmaf_rn(qb.w, c7, a);
+                        dot[g] = a;
+                    }
+                }
+            }
+
+            // 4. Band K3: 64 dims (8 x 8D) spherical E8Q (8 KiB L1-hot codebook, loaded ONCE across G heads!)
+            {
+                uint2 k3u = __ldg(reinterpret_cast<const uint2*>(k3_base + (unsigned long long)s * 8ULL));
+                #pragma unroll
+                for (int b = 0; b < 8; ++b) {
+                    unsigned int uw = (b < 4) ? k3u.x : k3u.y;
+                    unsigned int cid = (uw >> ((b & 3) << 3)) & 0xFFu;
+                    float4 ra = __ldg(&e8_cb_f4[cid * 2u + 0u]);
+                    float4 rb = __ldg(&e8_cb_f4[cid * 2u + 1u]);
+                    float c0 = ra.x * k3_sc, c1 = ra.y * k3_sc, c2 = ra.z * k3_sc, c3 = ra.w * k3_sc;
+                    float c4 = rb.x * k3_sc, c5 = rb.y * k3_sc, c6 = rb.z * k3_sc, c7 = rb.w * k3_sc;
+                    int q_off = 64 + (b << 3);
+                    #pragma unroll
+                    for (int g = 0; g < G; ++g) {
+                        const float4* q4p = reinterpret_cast<const float4*>(s_q_perm + g * 128 + q_off);
+                        float4 qa = q4p[0];
+                        float4 qb = q4p[1];
+                        float a = dot[g];
+                        a = __fmaf_rn(qa.x, c0, a);
+                        a = __fmaf_rn(qa.y, c1, a);
+                        a = __fmaf_rn(qa.z, c2, a);
+                        a = __fmaf_rn(qa.w, c3, a);
+                        a = __fmaf_rn(qb.x, c4, a);
+                        a = __fmaf_rn(qb.y, c5, a);
+                        a = __fmaf_rn(qb.z, c6, a);
+                        a = __fmaf_rn(qb.w, c7, a);
+                        dot[g] = a;
+                    }
+                }
+            }
+
+            #pragma unroll
+            for (int g = 0; g < G; ++g) dot[g] *= 0.08838834764831845f;
+        } else if (!pure_ez && (zone == 0 || zone == 2)) {
+            s_flags[0] = 1;
+            #pragma unroll
+            for (int g = 0; g < G; ++g) dot[g] = 0.0f;
+            const unsigned short* kp = (zone == 0)
+                ? (ks_base + (unsigned long long)s * 128ULL)
+                : (kr_base + (unsigned long long)(s & rec_ring_mask) * 128ULL);
+            const uint4* kp4 = reinterpret_cast<const uint4*>(kp);
+            #pragma unroll 4
+            for (int i = 0; i < 16; ++i) {
+                uint4 raw = __ldg(&kp4[i]);
+                float k0 = fp16_to_f32((unsigned short)(raw.x & 0xFFFFu));
+                float k1 = fp16_to_f32((unsigned short)(raw.x >> 16));
+                float k2 = fp16_to_f32((unsigned short)(raw.y & 0xFFFFu));
+                float k3 = fp16_to_f32((unsigned short)(raw.y >> 16));
+                float k4 = fp16_to_f32((unsigned short)(raw.z & 0xFFFFu));
+                float k5 = fp16_to_f32((unsigned short)(raw.z >> 16));
+                float k6 = fp16_to_f32((unsigned short)(raw.w & 0xFFFFu));
+                float k7 = fp16_to_f32((unsigned short)(raw.w >> 16));
+                int d = i << 3;
+                #pragma unroll
+                for (int g = 0; g < G; ++g) {
+                    const float4* q4p = reinterpret_cast<const float4*>(s_q_raw + g * 128 + d);
+                    float4 qa = q4p[0];
+                    float4 qb = q4p[1];
+                    float a = dot[g];
+                    a = __fmaf_rn(qa.x, k0, a);
+                    a = __fmaf_rn(qa.y, k1, a);
+                    a = __fmaf_rn(qa.z, k2, a);
+                    a = __fmaf_rn(qa.w, k3, a);
+                    a = __fmaf_rn(qb.x, k4, a);
+                    a = __fmaf_rn(qb.y, k5, a);
+                    a = __fmaf_rn(qb.z, k6, a);
+                    a = __fmaf_rn(qb.w, k7, a);
+                    dot[g] = a;
+                }
+            }
+            #pragma unroll
+            for (int g = 0; g < G; ++g) dot[g] *= 0.08838834764831845f;
+        }
+
+        // Barrier before reusing union s_tu (pg_cs -> vc)
+        __syncthreads();
+
+        // Coalesced 128-bit staging of Zone-1 Value codes (overlapped before softmax barrier!)
+        const bool need_ez_v = pure_ez || (s_flags[1] != 0);
+        if (need_ez_v) {
+            const int total_u4 = tile_len * 2;
+            uint4* s_vc_u4 = reinterpret_cast<uint4*>(s_tu.vc);
+            const uint4* v_src_u4 = reinterpret_cast<const uint4*>(v2_base + (unsigned long long)t_base * 16ULL);
+            s_vc_u4[tid]       = ((int)tid       < total_u4) ? __ldg(&v_src_u4[tid])       : make_uint4(0u, 0u, 0u, 0u);
+            s_vc_u4[tid + 128] = ((int)tid + 128 < total_u4) ? __ldg(&v_src_u4[tid + 128]) : make_uint4(0u, 0u, 0u, 0u);
+        }
+
+        // Stage B: Online Softmax across all G heads (reuses dot[G] transiently -> 0 extra reg arrays!)
+        #pragma unroll
+        for (int g = 0; g < G; ++g) {
+            float tmax = warp_reduce_max(dot[g]);
+            if (lane == 0u) s_red[g * 4 + (int)wid] = tmax;
+        }
+        __syncthreads();
+
+        #pragma unroll
+        for (int g = 0; g < G; ++g) {
+            float tm = fmaxf(fmaxf(s_red[g * 4 + 0], s_red[g * 4 + 1]), fmaxf(s_red[g * 4 + 2], s_red[g * 4 + 3]));
+            float nm = fmaxf(m_run[g], tm);
+            float rs = (l_run[g] > 0.0f) ? expf(m_run[g] - nm) : 0.0f;
+            float p = (zone >= 0) ? expf(dot[g] - nm) : 0.0f;
+            m_run[g] = nm;
+            l_run[g] *= rs;
+            o_fp16[g] *= rs;
+            o_ez_rot[g] *= rs;
+            s_tile_wv[g * 128 + (int)tid] = (zone == 1) ? (p * my_v_sc) : ((zone >= 0) ? p : 0.0f);
+            float wsum = warp_reduce_sum(p);
+            if (lane == 0u) dot[g] = wsum;
+        }
+        __syncthreads();
+        if (lane == 0u) {
+            #pragma unroll
+            for (int g = 0; g < G; ++g) s_red[g * 4 + (int)wid] = dot[g];
+        }
+        __syncthreads();
+        #pragma unroll
+        for (int g = 0; g < G; ++g) {
+            l_run[g] += s_red[g * 4 + 0] + s_red[g * 4 + 1] + s_red[g * 4 + 2] + s_red[g * 4 + 3];
+        }
+
+        // Stage C1: Zone 0 / Zone 2 FP16 Value accumulation (ONLY on sink/recency tiles!)
+        if (!pure_ez && s_flags[0] != 0) {
+            for (int k = 0; k < tile_len; ++k) {
+                unsigned char zk = s_zone[k];
+                if (zk == 1u || zk == 3u) {
+                    float vv = (zk == 1u)
+                        ? fp16_to_f32(__ldg(&vs_base[(unsigned long long)(t_base + k) * 128ULL + tid]))
+                        : fp16_to_f32(__ldg(&vr_base[(unsigned long long)((t_base + k) & rec_ring_mask) * 128ULL + tid]));
+                    #pragma unroll
+                    for (int g = 0; g < G; ++g) {
+                        o_fp16[g] = __fmaf_rn(s_tile_wv[g * 128 + k], vv, o_fp16[g]);
+                    }
+                }
+            }
+            if (need_ez_v) {
+                __syncthreads();
+                if (zone != 1) {
+                    #pragma unroll
+                    for (int g = 0; g < G; ++g) s_tile_wv[g * 128 + (int)tid] = 0.0f;
+                }
+                __syncthreads();
+            }
+        }
+
+        // Stage C2: Zone 1 EZ-body 4-token ILP NV-E8 Value accumulation (decoded ONCE across all G heads!)
+        if (need_ez_v) {
+            const int tile_len4 = (tile_len + 3) & ~3;
+            for (int k = 0; k < tile_len4; k += 4) {
+                unsigned int pk0 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 0) * 16 + (int)d_blk]]);
+                unsigned int pk1 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 1) * 16 + (int)d_blk]]);
+                unsigned int pk2 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 2) * 16 + (int)d_blk]]);
+                unsigned int pk3 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 3) * 16 + (int)d_blk]]);
+                float v0 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk0, bit_pos), neg_c0);
+                float v1 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk1, bit_pos), neg_c0);
+                float v2 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk2, bit_pos), neg_c0);
+                float v3 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk3, bit_pos), neg_c0);
+                #pragma unroll
+                for (int g = 0; g < G; ++g) {
+                    float4 w4 = *reinterpret_cast<const float4*>(&s_tile_wv[g * 128 + k]);
+                    float a = o_ez_rot[g];
+                    a = __fmaf_rn(w4.x, v0, a);
+                    a = __fmaf_rn(w4.y, v1, a);
+                    a = __fmaf_rn(w4.z, v2, a);
+                    a = __fmaf_rn(w4.w, v3, a);
+                    o_ez_rot[g] = a;
+                }
+            }
+        }
+        __syncthreads();
+    }
+
+    // Apply single exact inverse FWHT-128 ONCE per Q-head at epilogue (reusing s_q_raw[0..127]!)
+    #pragma unroll
+    for (int g = 0; g < G; ++g) {
+        float o_ez_unrot = ez_fwht128_reg(o_ez_rot[g], tid, s_q_raw);
+        out_o_tid[g] = o_fp16[g] + o_ez_unrot;
+        out_m[g] = m_run[g];
+        out_l[g] = l_run[g];
+    }
+}
+
+extern "C" {
+
+#define DEFINE_EZKV_SPLIT_KERNEL(NAME, GVAL) \
+__global__ void NAME( \
+    const float* __restrict__ qkv, \
+    const float* __restrict__ mu_k_pre, \
+    const unsigned char* __restrict__ perm_pairs, \
+    const float* __restrict__ page_cos, \
+    const float* __restrict__ page_sin, \
+    const float* __restrict__ slot_cos_T, \
+    const float* __restrict__ slot_sin_T, \
+    const unsigned int* __restrict__ nv_e8_lut_u32, \
+    const float* __restrict__ e8q_cb, \
+    const unsigned short* __restrict__ k_sink, \
+    const unsigned short* __restrict__ v_sink, \
+    const unsigned short* __restrict__ k_rec, \
+    const unsigned short* __restrict__ v_rec, \
+    const int* __restrict__ rec_slot_pos, \
+    const unsigned char* __restrict__ k_top_packed, \
+    const unsigned short* __restrict__ k_nve8_codes, \
+    const unsigned char* __restrict__ k_e8q_codes, \
+    const unsigned short* __restrict__ v_nve8_codes, \
+    const unsigned int* __restrict__ kv_scales_u32, \
+    float* __restrict__ partial_o, \
+    float* __restrict__ partial_m, \
+    float* __restrict__ partial_l, \
+    const int* __restrict__ d_pos, \
+    int num_q_heads, \
+    int num_kv_heads, \
+    int max_ctx, \
+    int sink_tokens, \
+    int rec_tokens, \
+    int rec_ring_mask, \
+    int num_splits \
+) { \
+    int blk_x = blockIdx.x; \
+    int sp = blockIdx.y; \
+    int tid = threadIdx.x; \
+    int seq_len = (*d_pos) + 1; \
+    int total_pages = (seq_len + 15) >> 4; \
+    int p0 = (total_pages * sp) / num_splits; \
+    int p1 = (total_pages * (sp + 1)) / num_splits; \
+    int gqa_rep = num_q_heads / num_kv_heads; \
+    int kh = (GVAL == 1) ? (blk_x / gqa_rep) : blk_x; \
+    int q_base = (GVAL == 1) ? blk_x : (blk_x * GVAL); \
+    float o_val[GVAL], m_val[GVAL], l_val[GVAL]; \
+    gqa_ezkv_flash_core_g<GVAL>( \
+        qkv + (unsigned long long)q_base * 128ULL, kh, seq_len, p0, p1, \
+        max_ctx, sink_tokens, rec_tokens, rec_ring_mask, \
+        mu_k_pre, perm_pairs, page_cos, page_sin, slot_cos_T, slot_sin_T, \
+        nv_e8_lut_u32, e8q_cb, k_sink, v_sink, k_rec, v_rec, rec_slot_pos, \
+        k_top_packed, k_nve8_codes, k_e8q_codes, v_nve8_codes, kv_scales_u32, \
+        o_val, m_val, l_val); \
+    for (int g = 0; g < GVAL; ++g) { \
+        int out_idx = (q_base + g) * num_splits + sp; \
+        partial_o[(unsigned long long)out_idx * 128ULL + (unsigned long long)tid] = o_val[g]; \
+        if (tid == 0) { \
+            partial_m[out_idx] = m_val[g]; \
+            partial_l[out_idx] = l_val[g]; \
+        } \
+    } \
+}
+
+#define DEFINE_EZKV_SPLIT_BATCH_KERNEL(NAME, GVAL) \
+__global__ void NAME( \
+    const float* __restrict__ qkv, \
+    const float* __restrict__ mu_k_pre, \
+    const unsigned char* __restrict__ perm_pairs, \
+    const float* __restrict__ page_cos, \
+    const float* __restrict__ page_sin, \
+    const float* __restrict__ slot_cos_T, \
+    const float* __restrict__ slot_sin_T, \
+    const unsigned int* __restrict__ nv_e8_lut_u32, \
+    const float* __restrict__ e8q_cb, \
+    const unsigned short* __restrict__ k_sink, \
+    const unsigned short* __restrict__ v_sink, \
+    const unsigned short* __restrict__ k_rec, \
+    const unsigned short* __restrict__ v_rec, \
+    const int* __restrict__ rec_slot_pos, \
+    const unsigned char* __restrict__ k_top_packed, \
+    const unsigned short* __restrict__ k_nve8_codes, \
+    const unsigned char* __restrict__ k_e8q_codes, \
+    const unsigned short* __restrict__ v_nve8_codes, \
+    const unsigned int* __restrict__ kv_scales_u32, \
+    float* __restrict__ partial_o, \
+    float* __restrict__ partial_m, \
+    float* __restrict__ partial_l, \
+    const int* __restrict__ d_pos0, \
+    int n_tok, \
+    int num_q_heads, \
+    int num_kv_heads, \
+    int max_ctx, \
+    int sink_tokens, \
+    int rec_tokens, \
+    int rec_ring_mask, \
+    int num_splits \
+) { \
+    int blk_x = blockIdx.x; \
+    int sp = blockIdx.y; \
+    int tok = blockIdx.z; \
+    if (tok >= n_tok) return; \
+    int tid = threadIdx.x; \
+    int seq_len = (*d_pos0) + tok + 1; \
+    int total_pages = (seq_len + 15) >> 4; \
+    int p0 = (total_pages * sp) / num_splits; \
+    int p1 = (total_pages * (sp + 1)) / num_splits; \
+    int q_dim = num_q_heads * 128; \
+    int kv_dim = num_kv_heads * 128; \
+    int gqa_rep = num_q_heads / num_kv_heads; \
+    int kh = (GVAL == 1) ? (blk_x / gqa_rep) : blk_x; \
+    int q_base = (GVAL == 1) ? blk_x : (blk_x * GVAL); \
+    const float* q_ptr = qkv + (unsigned long long)tok * (unsigned long long)(q_dim + 2 * kv_dim) \
+                             + (unsigned long long)q_base * 128ULL; \
+    float o_val[GVAL], m_val[GVAL], l_val[GVAL]; \
+    gqa_ezkv_flash_core_g<GVAL>( \
+        q_ptr, kh, seq_len, p0, p1, \
+        max_ctx, sink_tokens, rec_tokens, rec_ring_mask, \
+        mu_k_pre, perm_pairs, page_cos, page_sin, slot_cos_T, slot_sin_T, \
+        nv_e8_lut_u32, e8q_cb, k_sink, v_sink, k_rec, v_rec, rec_slot_pos, \
+        k_top_packed, k_nve8_codes, k_e8q_codes, v_nve8_codes, kv_scales_u32, \
+        o_val, m_val, l_val); \
+    for (int g = 0; g < GVAL; ++g) { \
+        int out_idx = (tok * num_q_heads + q_base + g) * num_splits + sp; \
+        partial_o[(unsigned long long)out_idx * 128ULL + (unsigned long long)tid] = o_val[g]; \
+        if (tid == 0) { \
+            partial_m[out_idx] = m_val[g]; \
+            partial_l[out_idx] = l_val[g]; \
+        } \
+    } \
+}
+
+#define DEFINE_EZKV_PREFILL_KERNEL(NAME, GVAL) \
+__global__ void NAME( \
+    const float* __restrict__ qkv, \
+    const float* __restrict__ mu_k_pre, \
+    const unsigned char* __restrict__ perm_pairs, \
+    const float* __restrict__ page_cos, \
+    const float* __restrict__ page_sin, \
+    const float* __restrict__ slot_cos_T, \
+    const float* __restrict__ slot_sin_T, \
+    const unsigned int* __restrict__ nv_e8_lut_u32, \
+    const float* __restrict__ e8q_cb, \
+    const unsigned short* __restrict__ k_sink, \
+    const unsigned short* __restrict__ v_sink, \
+    const unsigned short* __restrict__ k_rec, \
+    const unsigned short* __restrict__ v_rec, \
+    const int* __restrict__ rec_slot_pos, \
+    const unsigned char* __restrict__ k_top_packed, \
+    const unsigned short* __restrict__ k_nve8_codes, \
+    const unsigned char* __restrict__ k_e8q_codes, \
+    const unsigned short* __restrict__ v_nve8_codes, \
+    const unsigned int* __restrict__ kv_scales_u32, \
+    float* __restrict__ attn_out, \
+    int pos0, \
+    int n_tok, \
+    int num_q_heads, \
+    int num_kv_heads, \
+    int max_ctx, \
+    int sink_tokens, \
+    int rec_tokens, \
+    int rec_ring_mask \
+) { \
+    int blk_x = blockIdx.x; \
+    int tok = blockIdx.y; \
+    if (tok >= n_tok) return; \
+    int tid = threadIdx.x; \
+    int seq_len = pos0 + tok + 1; \
+    int total_pages = (seq_len + 15) >> 4; \
+    int q_dim = num_q_heads * 128; \
+    int kv_dim = num_kv_heads * 128; \
+    int gqa_rep = num_q_heads / num_kv_heads; \
+    int kh = (GVAL == 1) ? (blk_x / gqa_rep) : blk_x; \
+    int q_base = (GVAL == 1) ? blk_x : (blk_x * GVAL); \
+    const float* q_ptr = qkv + (unsigned long long)tok * (unsigned long long)(q_dim + 2 * kv_dim) \
+                             + (unsigned long long)q_base * 128ULL; \
+    float o_val[GVAL], m_val[GVAL], l_val[GVAL]; \
+    gqa_ezkv_flash_core_g<GVAL>( \
+        q_ptr, kh, seq_len, 0, total_pages, \
+        max_ctx, sink_tokens, rec_tokens, rec_ring_mask, \
+        mu_k_pre, perm_pairs, page_cos, page_sin, slot_cos_T, slot_sin_T, \
+        nv_e8_lut_u32, e8q_cb, k_sink, v_sink, k_rec, v_rec, rec_slot_pos, \
+        k_top_packed, k_nve8_codes, k_e8q_codes, v_nve8_codes, kv_scales_u32, \
+        o_val, m_val, l_val); \
+    for (int g = 0; g < GVAL; ++g) { \
+        attn_out[(unsigned long long)tok * (unsigned long long)q_dim + (unsigned long long)((q_base + g) * 128 + tid)] = \
+            (l_val[g] > 0.0f) ? (o_val[g] / l_val[g]) : 0.0f; \
+    } \
+}
+
+// Kernel 3/5: Split-S 3-Zone FlashDecoding (G=1 generic + G={2,4,5,7,8} GQA-shared fast paths!)
+DEFINE_EZKV_SPLIT_KERNEL(gqa_ezkv_flash_split_kernel,    1)
+DEFINE_EZKV_SPLIT_KERNEL(gqa_ezkv_flash_split_g2_kernel, 2)
+DEFINE_EZKV_SPLIT_KERNEL(gqa_ezkv_flash_split_g4_kernel, 4)
+DEFINE_EZKV_SPLIT_KERNEL(gqa_ezkv_flash_split_g5_kernel, 5)
+DEFINE_EZKV_SPLIT_KERNEL(gqa_ezkv_flash_split_g7_kernel, 7)
+DEFINE_EZKV_SPLIT_KERNEL(gqa_ezkv_flash_split_g8_kernel, 8)
+
+// Kernel 4/5: Batched Split-S 3-Zone FlashDecoding (speculative K+1 verify!)
+DEFINE_EZKV_SPLIT_BATCH_KERNEL(gqa_ezkv_flash_split_batch_kernel,    1)
+DEFINE_EZKV_SPLIT_BATCH_KERNEL(gqa_ezkv_flash_split_batch_g2_kernel, 2)
+DEFINE_EZKV_SPLIT_BATCH_KERNEL(gqa_ezkv_flash_split_batch_g4_kernel, 4)
+DEFINE_EZKV_SPLIT_BATCH_KERNEL(gqa_ezkv_flash_split_batch_g5_kernel, 5)
+DEFINE_EZKV_SPLIT_BATCH_KERNEL(gqa_ezkv_flash_split_batch_g7_kernel, 7)
+DEFINE_EZKV_SPLIT_BATCH_KERNEL(gqa_ezkv_flash_split_batch_g8_kernel, 8)
+
+// Kernel 5/5: Causal Batched Prefill 3-Zone Attention (GQA-shared!)
+DEFINE_EZKV_PREFILL_KERNEL(gqa_prefill_ezkv_kernel,    1)
+DEFINE_EZKV_PREFILL_KERNEL(gqa_prefill_ezkv_g2_kernel, 2)
+DEFINE_EZKV_PREFILL_KERNEL(gqa_prefill_ezkv_g4_kernel, 4)
+DEFINE_EZKV_PREFILL_KERNEL(gqa_prefill_ezkv_g5_kernel, 5)
+DEFINE_EZKV_PREFILL_KERNEL(gqa_prefill_ezkv_g7_kernel, 7)
+DEFINE_EZKV_PREFILL_KERNEL(gqa_prefill_ezkv_g8_kernel, 8)
+
+#undef DEFINE_EZKV_SPLIT_KERNEL
+#undef DEFINE_EZKV_SPLIT_BATCH_KERNEL
+#undef DEFINE_EZKV_PREFILL_KERNEL
+
 }  // extern "C"

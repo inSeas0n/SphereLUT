@@ -473,7 +473,11 @@ public:
         mlp_fwht_block_ = static_cast<int>(hdr_.mlp_fwht_block);
         exact_k4_fwht_ = (hdr_.flags & kFlagExactK4Fwht) != 0;
         max_ctx_ = std::max(64, opts.max_context);
+        if (opts.kv_mode != "fp16" && opts.kv_mode != "kvhist20" && opts.kv_mode != "ezlattice") {
+            throw std::runtime_error("Unsupported --kv-mode: " + opts.kv_mode + " (expected fp16, kvhist20, or ezlattice)");
+        }
         use_kvhist20_ = (opts.kv_mode == "kvhist20");
+        use_ezlattice_ = (opts.kv_mode == "ezlattice");
         use_mips10_ = (opts.head_mode == "mips10");
 
         if (head_dim_ != 64 && head_dim_ != 128) {
@@ -484,6 +488,17 @@ public:
         }
         if (use_kvhist20_ && head_dim_ != 128) {
             throw std::runtime_error("kvhist20 requires head_dim == 128");
+        }
+        if (use_ezlattice_ && head_dim_ != 128) {
+            throw std::runtime_error("ezlattice requires head_dim == 128");
+        }
+        EzKvCalibration ez_calib;
+        if (use_ezlattice_) {
+            ez_calib = EzKvCalibration::resolve(slm, opts.kv_calib_path);
+            ez_sink_tokens_ = (opts.kv_sink >= 0) ? opts.kv_sink : static_cast<int>(ez_calib.sink_tokens);
+            ez_rec_tokens_ = (opts.kv_recency >= 0) ? opts.kv_recency : static_cast<int>(ez_calib.recency_tokens);
+            ez_rec_ring_ = ezkv_recency_ring_size(ez_rec_tokens_);
+            ez_rec_ring_mask_ = (ez_rec_ring_ > 0) ? (ez_rec_ring_ - 1) : 0;
         }
         if (use_mips10_ && !(hdr_.flags & kFlagHasMips)) {
             throw std::runtime_error("SLM file lacks mips10 index");
@@ -570,6 +585,44 @@ public:
         get_fn(fn_kvhist_flash_split_, "gqa_kvhist20_flash_split_kernel");
         get_fn(fn_kvhist_flash_split_batch_, "gqa_kvhist20_flash_split_batch_kernel");
         get_fn(fn_prefill_kvhist_, "gqa_prefill_kvhist20_kernel");
+        get_fn(fn_rope_ezkv_single_, "rope_write_ezkv_single_kernel");
+        get_fn(fn_rope_ezkv_batch_, "rope_write_ezkv_batch_kernel");
+        {
+            const int gqa_rep = (num_kv_heads_ > 0) ? (num_q_heads_ / num_kv_heads_) : 1;
+            const char* s_name = "gqa_ezkv_flash_split_kernel";
+            const char* sb_name = "gqa_ezkv_flash_split_batch_kernel";
+            const char* p_name = "gqa_prefill_ezkv_kernel";
+            ez_grid_x_ = num_q_heads_;
+            if (gqa_rep == 2) {
+                s_name = "gqa_ezkv_flash_split_g2_kernel";
+                sb_name = "gqa_ezkv_flash_split_batch_g2_kernel";
+                p_name = "gqa_prefill_ezkv_g2_kernel";
+                ez_grid_x_ = num_kv_heads_;
+            } else if (gqa_rep == 4) {
+                s_name = "gqa_ezkv_flash_split_g4_kernel";
+                sb_name = "gqa_ezkv_flash_split_batch_g4_kernel";
+                p_name = "gqa_prefill_ezkv_g4_kernel";
+                ez_grid_x_ = num_kv_heads_;
+            } else if (gqa_rep == 5) {
+                s_name = "gqa_ezkv_flash_split_g5_kernel";
+                sb_name = "gqa_ezkv_flash_split_batch_g5_kernel";
+                p_name = "gqa_prefill_ezkv_g5_kernel";
+                ez_grid_x_ = num_kv_heads_;
+            } else if (gqa_rep == 7) {
+                s_name = "gqa_ezkv_flash_split_g7_kernel";
+                sb_name = "gqa_ezkv_flash_split_batch_g7_kernel";
+                p_name = "gqa_prefill_ezkv_g7_kernel";
+                ez_grid_x_ = num_kv_heads_;
+            } else if (gqa_rep == 8) {
+                s_name = "gqa_ezkv_flash_split_g8_kernel";
+                sb_name = "gqa_ezkv_flash_split_batch_g8_kernel";
+                p_name = "gqa_prefill_ezkv_g8_kernel";
+                ez_grid_x_ = num_kv_heads_;
+            }
+            get_fn(fn_ezkv_flash_split_, s_name);
+            get_fn(fn_ezkv_flash_split_batch_, sb_name);
+            get_fn(fn_prefill_ezkv_, p_name);
+        }
         get_fn(fn_lm_head_bf16_, "lm_head_bf16_gemv_kernel");
         get_fn(fn_lm_head_bf16_batch_, "lm_head_bf16_batch_kernel");
         get_fn(fn_argmax_batch_, "argmax_batch_f32_kernel");
@@ -586,6 +639,9 @@ public:
             (void)cu_.cuFuncSetAttribute(fn_gemm_k4_batch4_, 9, 100);
             (void)cu_.cuFuncSetAttribute(fn_gemm_k4_batch4_8st_, 9, 100);
             (void)cu_.cuFuncSetAttribute(fn_gemm_k4_batch_, 9, 100);
+            (void)cu_.cuFuncSetAttribute(fn_ezkv_flash_split_, 9, 100);
+            (void)cu_.cuFuncSetAttribute(fn_ezkv_flash_split_batch_, 9, 100);
+            (void)cu_.cuFuncSetAttribute(fn_prefill_ezkv_, 9, 100);
         }
 
         // 4. Keep embed_tokens on host (saves 1.015 GiB VRAM on 7B; 14 KiB H2D/tok takes ~2 us!)
@@ -723,16 +779,50 @@ public:
             d_rope_cos_T_ = alloc_and_upload(rcos_T.data(), rcos_T.size() * sizeof(float));
             d_rope_sin_T_ = alloc_and_upload(rsin_T.data(), rsin_T.size() * sizeof(float));
         }
+        if (use_ezlattice_) {
+            // Upload compact page/slot RoPE tables for zero-DRAM R_m*mu_k bias dot + calibration & LUTs
+            const int max_pages = (max_ctx_ + 15) / 16;
+            std::vector<float> pcos(static_cast<size_t>(max_pages) * half_d);
+            std::vector<float> psin(static_cast<size_t>(max_pages) * half_d);
+            for (int pg = 0; pg < max_pages; ++pg) {
+                const double base_pos = static_cast<double>(pg * 16);
+                for (int i = 0; i < half_d; ++i) {
+                    double ang = base_pos * inv_freq[i];
+                    pcos[static_cast<size_t>(pg) * half_d + i] = static_cast<float>(std::cos(ang));
+                    psin[static_cast<size_t>(pg) * half_d + i] = static_cast<float>(std::sin(ang));
+                }
+            }
+            std::vector<float> scos_T(static_cast<size_t>(half_d) * 16);
+            std::vector<float> ssin_T(static_cast<size_t>(half_d) * 16);
+            for (int i = 0; i < half_d; ++i) {
+                for (int sl = 0; sl < 16; ++sl) {
+                    double ang = static_cast<double>(sl) * inv_freq[i];
+                    scos_T[static_cast<size_t>(i) * 16 + sl] = static_cast<float>(std::cos(ang));
+                    ssin_T[static_cast<size_t>(i) * 16 + sl] = static_cast<float>(std::sin(ang));
+                }
+            }
+            d_ez_page_cos_ = alloc_and_upload(pcos.data(), pcos.size() * sizeof(float));
+            d_ez_page_sin_ = alloc_and_upload(psin.data(), psin.size() * sizeof(float));
+            d_ez_slot_cos_T_ = alloc_and_upload(scos_T.data(), scos_T.size() * sizeof(float));
+            d_ez_slot_sin_T_ = alloc_and_upload(ssin_T.data(), ssin_T.size() * sizeof(float));
+
+            d_ez_mu_k_ = alloc_and_upload(ez_calib.mu_k_pre.data(), ez_calib.mu_k_pre.size() * sizeof(float));
+            d_ez_perm_pairs_ = alloc_and_upload(ez_calib.perm_pairs.data(), ez_calib.perm_pairs.size());
+            const auto& e8q_cb = ezkv_e8q_codebook();
+            d_ez_e8q_cb_ = alloc_and_upload(e8q_cb.data(), e8q_cb.size() * sizeof(float));
+            const auto& nve8_lut = ezkv_nve8_lut_u32();
+            d_ez_nve8_lut_u32_ = alloc_and_upload(nve8_lut.data(), nve8_lut.size() * sizeof(uint32_t));
+        }
 
         // 7. Allocate KV caches on GPU
         size_t kv_bytes = 0;
-        if (!use_kvhist20_) {
+        if (!use_kvhist20_ && !use_ezlattice_) {
             kv_layer_elems_ = static_cast<size_t>(num_kv_heads_) * max_ctx_ * head_dim_;
             size_t total_kv_bytes = static_cast<size_t>(num_layers_) * kv_layer_elems_ * sizeof(uint16_t);
             d_k_cache_ = alloc_gpu(total_kv_bytes);
             d_v_cache_ = alloc_gpu(total_kv_bytes);
             kv_bytes = total_kv_bytes * 2;
-        } else {
+        } else if (use_kvhist20_) {
             kv_sink_layer_elems_ = static_cast<size_t>(num_kv_heads_) * kv_sink_tokens_ * head_dim_;
             kv_code_layer_elems_ = static_cast<size_t>(num_kv_heads_) * max_ctx_ * 32;
             kv_sc_layer_elems_ = static_cast<size_t>(num_kv_heads_) * max_ctx_;
@@ -746,6 +836,41 @@ public:
             d_k_scales_ = alloc_gpu(sc_b);
             d_v_scales_ = alloc_gpu(sc_b);
             kv_bytes = sink_b * 2 + code_b * 2 + sc_b * 2;
+        } else {
+            // 3-Zone EZ-Lattice 64.0 B KV cache
+            ez_sink_layer_elems_ = static_cast<size_t>(num_kv_heads_) * ez_sink_tokens_ * head_dim_;
+            ez_rec_layer_elems_ = static_cast<size_t>(num_kv_heads_) * ez_rec_ring_ * head_dim_;
+            ez_k1_layer_elems_ = static_cast<size_t>(num_kv_heads_) * max_ctx_ * 8;
+            ez_k2_layer_elems_ = static_cast<size_t>(num_kv_heads_) * max_ctx_ * 6;
+            ez_k3_layer_elems_ = static_cast<size_t>(num_kv_heads_) * max_ctx_ * 8;
+            ez_v2_layer_elems_ = static_cast<size_t>(num_kv_heads_) * max_ctx_ * 16;
+            ez_sc_layer_elems_ = static_cast<size_t>(num_kv_heads_) * max_ctx_;
+
+            size_t sink_b = static_cast<size_t>(num_layers_) * ez_sink_layer_elems_ * sizeof(uint16_t);
+            size_t rec_b = static_cast<size_t>(num_layers_) * ez_rec_layer_elems_ * sizeof(uint16_t);
+            size_t k1_b = static_cast<size_t>(num_layers_) * ez_k1_layer_elems_;
+            size_t k2_b = static_cast<size_t>(num_layers_) * ez_k2_layer_elems_ * sizeof(uint16_t);
+            size_t k3_b = static_cast<size_t>(num_layers_) * ez_k3_layer_elems_;
+            size_t v2_b = static_cast<size_t>(num_layers_) * ez_v2_layer_elems_ * sizeof(uint16_t);
+            size_t sc_b = static_cast<size_t>(num_layers_) * ez_sc_layer_elems_ * sizeof(uint32_t);
+
+            if (sink_b > 0) {
+                d_ez_k_sink_ = alloc_gpu(sink_b);
+                d_ez_v_sink_ = alloc_gpu(sink_b);
+            }
+            if (rec_b > 0) {
+                d_ez_k_rec_ = alloc_gpu(rec_b);
+                d_ez_v_rec_ = alloc_gpu(rec_b);
+                d_ez_rec_slot_pos_ = alloc_gpu(static_cast<size_t>(ez_rec_ring_) * sizeof(int));
+                cu_check(cu_.cuMemsetD8Async(d_ez_rec_slot_pos_, 0xFFu, static_cast<size_t>(ez_rec_ring_) * sizeof(int), stream_), "init rec_slot_pos");
+                cu_check(cu_.cuStreamSynchronize(stream_), "sync init rec_slot_pos");
+            }
+            d_ez_k_top_ = alloc_gpu(k1_b);
+            d_ez_k_nve8_ = alloc_gpu(k2_b);
+            d_ez_k_e8q_ = alloc_gpu(k3_b);
+            d_ez_v_nve8_ = alloc_gpu(v2_b);
+            d_ez_kv_scales_ = alloc_gpu(sc_b);
+            kv_bytes = sink_b * 2 + rec_b * 2 + k1_b + k2_b + k3_b + v2_b + sc_b;
         }
 
         // 8. Allocate scratch workspace (supports up to BT=128 WMMA prefill, BT=16 LUT prefill, split_k, FlashDecoding, MIPS!)
@@ -766,9 +891,10 @@ public:
         d_lut_ = alloc_gpu(static_cast<size_t>(BT_lut_max) * max_blocks * 128 * sizeof(float));
         splitk_cap_elems_ = static_cast<size_t>(16) * max_M;
         d_splitk_buf_ = alloc_gpu(splitk_cap_elems_ * sizeof(float));
-        d_flash_o_ = alloc_gpu(static_cast<size_t>(kVerifyBatchMax) * num_q_heads_ * kFlashSplits * 128 * sizeof(float));
-        d_flash_m_ = alloc_gpu(static_cast<size_t>(kVerifyBatchMax) * num_q_heads_ * kFlashSplits * sizeof(float));
-        d_flash_l_ = alloc_gpu(static_cast<size_t>(kVerifyBatchMax) * num_q_heads_ * kFlashSplits * sizeof(float));
+        const int max_flash_sp = std::max(kFlashSplits, kEzFlashSplits);
+        d_flash_o_ = alloc_gpu(static_cast<size_t>(kVerifyBatchMax) * num_q_heads_ * max_flash_sp * 128 * sizeof(float));
+        d_flash_m_ = alloc_gpu(static_cast<size_t>(kVerifyBatchMax) * num_q_heads_ * max_flash_sp * sizeof(float));
+        d_flash_l_ = alloc_gpu(static_cast<size_t>(kVerifyBatchMax) * num_q_heads_ * max_flash_sp * sizeof(float));
         d_logits_ = alloc_gpu(static_cast<size_t>(vocab_size_) * sizeof(float));
         // Bounded SpecGrammarLUT verify & sparse lm_head scratch (~5.9 MiB on 7B << 32 MiB gate!)
         d_verify_h_ = alloc_gpu(static_cast<size_t>(kVerifyBatchMax) * hidden_size_ * sizeof(float));
@@ -814,7 +940,7 @@ public:
                            + (exact_k4_fwht_ ? "_K4_8xFWHT16" : "_MS8D")
                            + (d_draft_ > 0 ? ("_SplitD" + std::to_string(d_draft_) + "_L" + std::to_string(draft_layers_active_)) : "")
                            + (opts_.prefill_mode == "lut" ? "_LUTPrefill" : "_WMMAPrefill")
-                           + (use_kvhist20_ ? "_SplitSKVHist" : "")
+                           + (use_kvhist20_ ? "_SplitSKVHist" : (use_ezlattice_ ? "_SplitSEzKv64B" : ""))
                            + (graph_exec_greedy_ ? "_CUDAGraph" : "_Stream");
     }
 
@@ -856,6 +982,10 @@ public:
         cur_pos_ = 0;
         d_norm_resident_ptr_ = nullptr;
         cached_verify_slot_ptr_.clear();
+        if (use_ezlattice_ && d_ez_rec_slot_pos_ && ez_rec_ring_ > 0) {
+            ensure_ctx();
+            cu_check(cu_.cuMemsetD8Async(d_ez_rec_slot_pos_, 0xFFu, static_cast<size_t>(ez_rec_ring_) * sizeof(int), stream_), "reset rec_slot_pos");
+        }
     }
 
     void prefill(const std::vector<int32_t>& tokens, std::vector<float>& out_logits) override {
@@ -967,10 +1097,10 @@ public:
         reset_kv();
         if (target_len <= 0) return;
         if (target_len >= max_ctx_) throw std::runtime_error("seed_kv_for_bench exceeds max_context");
-        int seed_n = std::min(target_len, use_kvhist20_ ? 16 : 64);
+        int seed_n = std::min(target_len, (use_kvhist20_ || use_ezlattice_) ? std::max(ez_sink_tokens_ + 16, 32) : 64);
         std::vector<int32_t> toks(seed_n);
         for (int i = 0; i < seed_n; ++i) toks[i] = (151644 + i) % vocab_size_;
-        if (!use_kvhist20_) {
+        if (!use_kvhist20_ && !use_ezlattice_) {
             prefill_batched(toks);
             if (target_len > seed_n) {
                 for (int l = 0; l < num_layers_; ++l) {
@@ -988,6 +1118,61 @@ public:
                             filled += copy_n;
                         }
                     }
+                }
+            }
+        } else if (use_ezlattice_) {
+            prefill_batched(toks, /*norm_last=*/false, /*norm_all=*/false, /*force_lut=*/false, /*use_draft=*/false);
+            if (target_len > seed_n) {
+                int src_lo = std::min(ez_sink_tokens_, seed_n - 1);
+                for (int l = 0; l < num_layers_; ++l) {
+                    CUdeviceptr k1_l = d_ez_k_top_ + static_cast<size_t>(l) * ez_k1_layer_elems_;
+                    CUdeviceptr k2_l = d_ez_k_nve8_ + static_cast<size_t>(l) * ez_k2_layer_elems_ * sizeof(uint16_t);
+                    CUdeviceptr k3_l = d_ez_k_e8q_ + static_cast<size_t>(l) * ez_k3_layer_elems_;
+                    CUdeviceptr v2_l = d_ez_v_nve8_ + static_cast<size_t>(l) * ez_v2_layer_elems_ * sizeof(uint16_t);
+                    CUdeviceptr sc_l = d_ez_kv_scales_ + static_cast<size_t>(l) * ez_sc_layer_elems_ * sizeof(uint32_t);
+                    for (int kh = 0; kh < num_kv_heads_; ++kh) {
+                        CUdeviceptr k1b = k1_l + static_cast<size_t>(kh) * max_ctx_ * 8;
+                        CUdeviceptr k2b = k2_l + static_cast<size_t>(kh) * max_ctx_ * 6 * sizeof(uint16_t);
+                        CUdeviceptr k3b = k3_l + static_cast<size_t>(kh) * max_ctx_ * 8;
+                        CUdeviceptr v2b = v2_l + static_cast<size_t>(kh) * max_ctx_ * 16 * sizeof(uint16_t);
+                        CUdeviceptr scb = sc_l + static_cast<size_t>(kh) * max_ctx_ * sizeof(uint32_t);
+                        int filled = seed_n;
+                        while (filled < target_len) {
+                            int avail = std::max(1, filled - src_lo);
+                            int copy_n = std::min(avail, target_len - filled);
+                            cu_check(cu_.cuMemcpyDtoDAsync_v2(k1b + static_cast<size_t>(filled) * 8,  k1b + static_cast<size_t>(src_lo) * 8,  static_cast<size_t>(copy_n) * 8,  stream_), "D2D ez k1");
+                            cu_check(cu_.cuMemcpyDtoDAsync_v2(k2b + static_cast<size_t>(filled) * 12, k2b + static_cast<size_t>(src_lo) * 12, static_cast<size_t>(copy_n) * 12, stream_), "D2D ez k2");
+                            cu_check(cu_.cuMemcpyDtoDAsync_v2(k3b + static_cast<size_t>(filled) * 8,  k3b + static_cast<size_t>(src_lo) * 8,  static_cast<size_t>(copy_n) * 8,  stream_), "D2D ez k3");
+                            cu_check(cu_.cuMemcpyDtoDAsync_v2(v2b + static_cast<size_t>(filled) * 32, v2b + static_cast<size_t>(src_lo) * 32, static_cast<size_t>(copy_n) * 32, stream_), "D2D ez v2");
+                            cu_check(cu_.cuMemcpyDtoDAsync_v2(scb + static_cast<size_t>(filled) * 4,  scb + static_cast<size_t>(src_lo) * 4,  static_cast<size_t>(copy_n) * 4,  stream_), "D2D ez sc");
+                            filled += copy_n;
+                        }
+                    }
+                    if (ez_rec_ring_ > 0 && seed_n > ez_sink_tokens_) {
+                        int n_valid_r = std::min(seed_n - ez_sink_tokens_, ez_rec_ring_);
+                        CUdeviceptr kr_l = d_ez_k_rec_ + static_cast<size_t>(l) * ez_rec_layer_elems_ * sizeof(uint16_t);
+                        CUdeviceptr vr_l = d_ez_v_rec_ + static_cast<size_t>(l) * ez_rec_layer_elems_ * sizeof(uint16_t);
+                        for (int kh = 0; kh < num_kv_heads_; ++kh) {
+                            CUdeviceptr krb = kr_l + static_cast<size_t>(kh) * ez_rec_ring_ * 128 * sizeof(uint16_t);
+                            CUdeviceptr vrb = vr_l + static_cast<size_t>(kh) * ez_rec_ring_ * 128 * sizeof(uint16_t);
+                            CUdeviceptr src_k = krb + static_cast<size_t>(ez_sink_tokens_ & ez_rec_ring_mask_) * 128 * sizeof(uint16_t);
+                            CUdeviceptr src_v = vrb + static_cast<size_t>(ez_sink_tokens_ & ez_rec_ring_mask_) * 128 * sizeof(uint16_t);
+                            for (int r = 0; r < ez_rec_ring_; ++r) {
+                                if (r >= ez_sink_tokens_ && r < seed_n) continue;
+                                cu_check(cu_.cuMemcpyDtoDAsync_v2(krb + static_cast<size_t>(r) * 128 * sizeof(uint16_t), src_k, 128 * sizeof(uint16_t), stream_), "D2D ez kr");
+                                cu_check(cu_.cuMemcpyDtoDAsync_v2(vrb + static_cast<size_t>(r) * 128 * sizeof(uint16_t), src_v, 128 * sizeof(uint16_t), stream_), "D2D ez vr");
+                            }
+                            (void)n_valid_r;
+                        }
+                    }
+                }
+                if (ez_rec_ring_ > 0 && ez_rec_tokens_ > 0) {
+                    std::vector<int> rtags(ez_rec_ring_, -1);
+                    int r_lo = std::max(ez_sink_tokens_, target_len - ez_rec_tokens_);
+                    for (int p = r_lo; p < target_len; ++p) {
+                        rtags[p & ez_rec_ring_mask_] = p;
+                    }
+                    cu_check(cu_.cuMemcpyHtoDAsync_v2(d_ez_rec_slot_pos_, rtags.data(), rtags.size() * sizeof(int), stream_), "H2D ez rtags");
                 }
             }
         } else {
@@ -1544,6 +1729,7 @@ public:
 
 private:
     static constexpr int kFlashSplits = 16;
+    static constexpr int kEzFlashSplits = 32;
     static constexpr int kPrefillChunkWmma = 128;
     static constexpr int kPrefillChunkLut = 32;
     static constexpr int kVerifyBatchMax = 8;
@@ -1942,6 +2128,102 @@ private:
         }
     }
 
+    void launch_ezkv_single_attn(int l, float eps) {
+        const auto& ly = layers_[l];
+        CUdeviceptr qn_l = ly.d_q_norm;
+        CUdeviceptr kn_l = ly.d_k_norm;
+        CUdeviceptr mu_l = d_ez_mu_k_ + static_cast<size_t>(l) * num_kv_heads_ * 128 * sizeof(float);
+        CUdeviceptr pm_l = d_ez_perm_pairs_ + static_cast<size_t>(l) * num_kv_heads_ * 64;
+        CUdeviceptr ks_l = (ez_sink_tokens_ > 0) ? (d_ez_k_sink_ + static_cast<size_t>(l) * ez_sink_layer_elems_ * sizeof(uint16_t)) : 0;
+        CUdeviceptr vs_l = (ez_sink_tokens_ > 0) ? (d_ez_v_sink_ + static_cast<size_t>(l) * ez_sink_layer_elems_ * sizeof(uint16_t)) : 0;
+        CUdeviceptr kr_l = (ez_rec_ring_ > 0) ? (d_ez_k_rec_ + static_cast<size_t>(l) * ez_rec_layer_elems_ * sizeof(uint16_t)) : 0;
+        CUdeviceptr vr_l = (ez_rec_ring_ > 0) ? (d_ez_v_rec_ + static_cast<size_t>(l) * ez_rec_layer_elems_ * sizeof(uint16_t)) : 0;
+        CUdeviceptr k1_l = d_ez_k_top_ + static_cast<size_t>(l) * ez_k1_layer_elems_;
+        CUdeviceptr k2_l = d_ez_k_nve8_ + static_cast<size_t>(l) * ez_k2_layer_elems_ * sizeof(uint16_t);
+        CUdeviceptr k3_l = d_ez_k_e8q_ + static_cast<size_t>(l) * ez_k3_layer_elems_;
+        CUdeviceptr v2_l = d_ez_v_nve8_ + static_cast<size_t>(l) * ez_v2_layer_elems_ * sizeof(uint16_t);
+        CUdeviceptr sc_l = d_ez_kv_scales_ + static_cast<size_t>(l) * ez_sc_layer_elems_ * sizeof(uint32_t);
+
+        void* rwa[] = {&d_qkv_, &qn_l, &kn_l, &eps, &d_rope_cos_, &d_rope_sin_,
+                       &mu_l, &pm_l, &d_ez_e8q_cb_,
+                       &ks_l, &vs_l, &kr_l, &vr_l, &d_ez_rec_slot_pos_,
+                       &k1_l, &k2_l, &k3_l, &v2_l, &sc_l,
+                       &d_pos_, &num_q_heads_, &num_kv_heads_, &max_ctx_,
+                       &ez_sink_tokens_, &ez_rec_tokens_, &ez_rec_ring_mask_};
+        cu_check(cu_.cuLaunchKernel(fn_rope_ezkv_single_, num_q_heads_ + num_kv_heads_, 1, 1,
+                                    128, 1, 1, 0, stream_, rwa, nullptr), "rope_ezkv_single");
+
+        int nsp = kEzFlashSplits;
+        void* fsa[] = {&d_qkv_, &mu_l, &pm_l,
+                       &d_ez_page_cos_, &d_ez_page_sin_, &d_ez_slot_cos_T_, &d_ez_slot_sin_T_,
+                       &d_ez_nve8_lut_u32_, &d_ez_e8q_cb_,
+                       &ks_l, &vs_l, &kr_l, &vr_l, &d_ez_rec_slot_pos_,
+                       &k1_l, &k2_l, &k3_l, &v2_l, &sc_l,
+                       &d_flash_o_, &d_flash_m_, &d_flash_l_,
+                       &d_pos_, &num_q_heads_, &num_kv_heads_, &max_ctx_,
+                       &ez_sink_tokens_, &ez_rec_tokens_, &ez_rec_ring_mask_, &nsp};
+        cu_check(cu_.cuLaunchKernel(fn_ezkv_flash_split_, ez_grid_x_, nsp, 1,
+                                    128, 1, 1, 0, stream_, fsa, nullptr), "ezkv_flash_split");
+
+        void* fa2[] = {&d_flash_o_, &d_flash_m_, &d_flash_l_, &d_attn_out_, &head_dim_, &nsp};
+        cu_check(cu_.cuLaunchKernel(fn_flash_reduce_, num_q_heads_, 1, 1,
+                                    128, 1, 1, 0, stream_, fa2, nullptr), "ezkv_flash_reduce");
+    }
+
+    void launch_ezkv_batch_attn(int l, int BT, float eps, bool use_split_batch, int pos0) {
+        const auto& ly = layers_[l];
+        CUdeviceptr qn_l = ly.d_q_norm;
+        CUdeviceptr kn_l = ly.d_k_norm;
+        CUdeviceptr mu_l = d_ez_mu_k_ + static_cast<size_t>(l) * num_kv_heads_ * 128 * sizeof(float);
+        CUdeviceptr pm_l = d_ez_perm_pairs_ + static_cast<size_t>(l) * num_kv_heads_ * 64;
+        CUdeviceptr ks_l = (ez_sink_tokens_ > 0) ? (d_ez_k_sink_ + static_cast<size_t>(l) * ez_sink_layer_elems_ * sizeof(uint16_t)) : 0;
+        CUdeviceptr vs_l = (ez_sink_tokens_ > 0) ? (d_ez_v_sink_ + static_cast<size_t>(l) * ez_sink_layer_elems_ * sizeof(uint16_t)) : 0;
+        CUdeviceptr kr_l = (ez_rec_ring_ > 0) ? (d_ez_k_rec_ + static_cast<size_t>(l) * ez_rec_layer_elems_ * sizeof(uint16_t)) : 0;
+        CUdeviceptr vr_l = (ez_rec_ring_ > 0) ? (d_ez_v_rec_ + static_cast<size_t>(l) * ez_rec_layer_elems_ * sizeof(uint16_t)) : 0;
+        CUdeviceptr k1_l = d_ez_k_top_ + static_cast<size_t>(l) * ez_k1_layer_elems_;
+        CUdeviceptr k2_l = d_ez_k_nve8_ + static_cast<size_t>(l) * ez_k2_layer_elems_ * sizeof(uint16_t);
+        CUdeviceptr k3_l = d_ez_k_e8q_ + static_cast<size_t>(l) * ez_k3_layer_elems_;
+        CUdeviceptr v2_l = d_ez_v_nve8_ + static_cast<size_t>(l) * ez_v2_layer_elems_ * sizeof(uint16_t);
+        CUdeviceptr sc_l = d_ez_kv_scales_ + static_cast<size_t>(l) * ez_sc_layer_elems_ * sizeof(uint32_t);
+
+        void* rwa[] = {&d_qkv_, &qn_l, &kn_l, &eps, &d_rope_cos_, &d_rope_sin_,
+                       &mu_l, &pm_l, &d_ez_e8q_cb_,
+                       &ks_l, &vs_l, &kr_l, &vr_l, &d_ez_rec_slot_pos_,
+                       &k1_l, &k2_l, &k3_l, &v2_l, &sc_l,
+                       &d_pos_, &BT, &num_q_heads_, &num_kv_heads_, &max_ctx_,
+                       &ez_sink_tokens_, &ez_rec_tokens_, &ez_rec_ring_mask_};
+        cu_check(cu_.cuLaunchKernel(fn_rope_ezkv_batch_, num_q_heads_ + num_kv_heads_, BT, 1,
+                                    128, 1, 1, 0, stream_, rwa, nullptr), "rope_ezkv_batch");
+
+        if (use_split_batch) {
+            int nsp = kEzFlashSplits;
+            void* fsa[] = {&d_qkv_, &mu_l, &pm_l,
+                           &d_ez_page_cos_, &d_ez_page_sin_, &d_ez_slot_cos_T_, &d_ez_slot_sin_T_,
+                           &d_ez_nve8_lut_u32_, &d_ez_e8q_cb_,
+                           &ks_l, &vs_l, &kr_l, &vr_l, &d_ez_rec_slot_pos_,
+                           &k1_l, &k2_l, &k3_l, &v2_l, &sc_l,
+                           &d_flash_o_, &d_flash_m_, &d_flash_l_,
+                           &d_pos_, &BT, &num_q_heads_, &num_kv_heads_, &max_ctx_,
+                           &ez_sink_tokens_, &ez_rec_tokens_, &ez_rec_ring_mask_, &nsp};
+            cu_check(cu_.cuLaunchKernel(fn_ezkv_flash_split_batch_, ez_grid_x_, nsp, BT,
+                                        128, 1, 1, 0, stream_, fsa, nullptr), "ezkv_flash_split_batch");
+            void* fa2[] = {&d_flash_o_, &d_flash_m_, &d_flash_l_, &d_attn_out_,
+                           &BT, &num_q_heads_, &head_dim_, &nsp};
+            cu_check(cu_.cuLaunchKernel(fn_flash_reduce_batch_, num_q_heads_, BT, 1,
+                                        128, 1, 1, 0, stream_, fa2, nullptr), "ezkv_flash_reduce_batch");
+        } else {
+            void* pa[] = {&d_qkv_, &mu_l, &pm_l,
+                          &d_ez_page_cos_, &d_ez_page_sin_, &d_ez_slot_cos_T_, &d_ez_slot_sin_T_,
+                          &d_ez_nve8_lut_u32_, &d_ez_e8q_cb_,
+                          &ks_l, &vs_l, &kr_l, &vr_l, &d_ez_rec_slot_pos_,
+                          &k1_l, &k2_l, &k3_l, &v2_l, &sc_l,
+                          &d_attn_out_, &pos0, &BT, &num_q_heads_, &num_kv_heads_, &max_ctx_,
+                          &ez_sink_tokens_, &ez_rec_tokens_, &ez_rec_ring_mask_};
+            cu_check(cu_.cuLaunchKernel(fn_prefill_ezkv_, ez_grid_x_, BT, 1,
+                                        128, 1, 1, 0, stream_, pa, nullptr), "prefill_ezkv");
+        }
+    }
+
     // Emit the entire 28/36-layer single-token forward pass onto `stream_` (used both directly AND for CUDA Graph capture!)
     void emit_single_token_body_and_head(bool run_head, bool write_full_logits) {
         int one = 1;
@@ -1958,7 +2240,9 @@ private:
             launch_gemv_single(ly.qkv, d_norm_, d_qkv_, 0);
 
             // 3. RoPE + KV write + GQA Attention
-            if (!use_kvhist20_) {
+            if (use_ezlattice_) {
+                launch_ezkv_single_attn(l, eps);
+            } else if (!use_kvhist20_) {
                 CUdeviceptr kc_l = d_k_cache_ + static_cast<size_t>(l) * kv_layer_elems_ * sizeof(uint16_t);
                 CUdeviceptr vc_l = d_v_cache_ + static_cast<size_t>(l) * kv_layer_elems_ * sizeof(uint16_t);
                 CUdeviceptr qn_l = ly.d_q_norm;
@@ -2044,7 +2328,9 @@ private:
 
             launch_gemv_single(ly.qkv, d_norm_, d_qkv_, 0, use_d);
 
-            if (!use_kvhist20_) {
+            if (use_ezlattice_) {
+                launch_ezkv_single_attn(l, eps);
+            } else if (!use_kvhist20_) {
                 CUdeviceptr kc_l = d_k_cache_ + static_cast<size_t>(l) * kv_layer_elems_ * sizeof(uint16_t);
                 CUdeviceptr vc_l = d_v_cache_ + static_cast<size_t>(l) * kv_layer_elems_ * sizeof(uint16_t);
                 CUdeviceptr qn_l = ly.d_q_norm;
@@ -2181,7 +2467,9 @@ private:
 
             launch_gemm_batch(ly.qkv, d_norm_, d_qkv_, BT, 0, force_lut, use_draft);
 
-            if (!use_kvhist20_) {
+            if (use_ezlattice_) {
+                launch_ezkv_batch_attn(l, BT, eps, /*use_split_batch=*/true, /*pos0=*/0);
+            } else if (!use_kvhist20_) {
                 CUdeviceptr kc_l = d_k_cache_ + static_cast<size_t>(l) * kv_layer_elems_ * sizeof(uint16_t);
                 CUdeviceptr vc_l = d_v_cache_ + static_cast<size_t>(l) * kv_layer_elems_ * sizeof(uint16_t);
                 CUdeviceptr qn_l = ly.d_q_norm;
@@ -2344,7 +2632,9 @@ private:
 
                 launch_gemm_batch(ly.qkv, d_norm_, d_qkv_, BT, 0, force_lut, use_draft);
 
-                if (!use_kvhist20_) {
+                if (use_ezlattice_) {
+                    launch_ezkv_batch_attn(l, BT, eps, /*use_split_batch=*/false, pos0);
+                } else if (!use_kvhist20_) {
                     CUdeviceptr kc_l = d_k_cache_ + static_cast<size_t>(l) * kv_layer_elems_ * sizeof(uint16_t);
                     CUdeviceptr vc_l = d_v_cache_ + static_cast<size_t>(l) * kv_layer_elems_ * sizeof(uint16_t);
                     CUdeviceptr qn_l = ly.d_q_norm;
@@ -2425,6 +2715,7 @@ private:
     int mlp_fwht_block_ = 512;
     bool exact_k4_fwht_ = false;
     bool use_kvhist20_ = false;
+    bool use_ezlattice_ = false;
     bool use_mips10_ = false;
     bool draft_use_mips10_ = false;
     bool mips_loaded_ = false;
@@ -2492,6 +2783,11 @@ private:
     CUfunction fn_kvhist_flash_split_ = nullptr;
     CUfunction fn_kvhist_flash_split_batch_ = nullptr;
     CUfunction fn_prefill_kvhist_ = nullptr;
+    CUfunction fn_rope_ezkv_single_ = nullptr;
+    CUfunction fn_rope_ezkv_batch_ = nullptr;
+    CUfunction fn_ezkv_flash_split_ = nullptr;
+    CUfunction fn_ezkv_flash_split_batch_ = nullptr;
+    CUfunction fn_prefill_ezkv_ = nullptr;
     CUfunction fn_lm_head_bf16_ = nullptr;
     CUfunction fn_lm_head_bf16_batch_ = nullptr;
     CUfunction fn_argmax_batch_ = nullptr;
@@ -2540,6 +2836,38 @@ private:
     CUdeviceptr d_v_codes_ = 0;
     CUdeviceptr d_k_scales_ = 0;
     CUdeviceptr d_v_scales_ = 0;
+
+    // EZ-Lattice v2.3 3-zone 64.0 B KV cache buffers
+    int ez_grid_x_ = 0;
+    int ez_sink_tokens_ = 4;
+    int ez_rec_tokens_ = 64;
+    int ez_rec_ring_ = 0;
+    int ez_rec_ring_mask_ = 0;
+    size_t ez_sink_layer_elems_ = 0;
+    size_t ez_rec_layer_elems_ = 0;
+    size_t ez_k1_layer_elems_ = 0;
+    size_t ez_k2_layer_elems_ = 0;
+    size_t ez_k3_layer_elems_ = 0;
+    size_t ez_v2_layer_elems_ = 0;
+    size_t ez_sc_layer_elems_ = 0;
+    CUdeviceptr d_ez_mu_k_ = 0;
+    CUdeviceptr d_ez_perm_pairs_ = 0;
+    CUdeviceptr d_ez_e8q_cb_ = 0;
+    CUdeviceptr d_ez_nve8_lut_u32_ = 0;
+    CUdeviceptr d_ez_page_cos_ = 0;
+    CUdeviceptr d_ez_page_sin_ = 0;
+    CUdeviceptr d_ez_slot_cos_T_ = 0;
+    CUdeviceptr d_ez_slot_sin_T_ = 0;
+    CUdeviceptr d_ez_k_sink_ = 0;
+    CUdeviceptr d_ez_v_sink_ = 0;
+    CUdeviceptr d_ez_k_rec_ = 0;
+    CUdeviceptr d_ez_v_rec_ = 0;
+    CUdeviceptr d_ez_rec_slot_pos_ = 0;
+    CUdeviceptr d_ez_k_top_ = 0;
+    CUdeviceptr d_ez_k_nve8_ = 0;
+    CUdeviceptr d_ez_k_e8q_ = 0;
+    CUdeviceptr d_ez_v_nve8_ = 0;
+    CUdeviceptr d_ez_kv_scales_ = 0;
 
     // MIPS buffers
     int mips_rank_ = 32;

@@ -190,7 +190,11 @@ void print_usage(const char* prog) {
         << "  --seed <N>                  RNG seed for sampling (default: 42)\n"
         << "  --ignore-eos                Do not stop early on <|im_end|>/<|endoftext|> in --prompt mode\n"
         << "  --dump-logits <bin>         Write post-prefill FP32 [vocab_size] logits to binary file\n"
-        << "  --kv-mode fp16|kvhist20     KV cache mode (default: fp16)\n"
+        << "  --kv-mode fp16|kvhist20|ezlattice KV cache mode (default: fp16)\n"
+        << "  --kv-calib <file.ezkv>      EZ-Lattice .ezkv v1 sidecar for --kv-mode ezlattice\n"
+        << "  --draft-kv-calib <file.ezkv> Optional EZ-Lattice .ezkv sidecar for --draft-model\n"
+        << "  --kv-sink <N>               Override Zone 0 FP16 sink tokens for ezlattice (default: 4)\n"
+        << "  --kv-recency <N>            Override Zone 2 FP16 recency window for ezlattice (default: 64)\n"
         << "  --head-mode fp16|mips10     lm_head mode (default: fp16)\n"
         << "  --draft-head-mode auto|fp16|mips10 Draft lm_head mode (default: auto)\n"
         << "  --draft-stages <d>          2D self-speculation stage prefix d in [1..S-1] (0=off)\n"
@@ -252,6 +256,7 @@ int main(int argc, char** argv) {
         std::string serve_host = "127.0.0.1";
         int serve_port = 8080;
         std::string draft_model_path;
+        std::string draft_kv_calib_path;
         std::string json_schema_arg;
         std::string regex_arg;
         std::string batch_prompts_path;
@@ -323,6 +328,16 @@ int main(int argc, char** argv) {
             else if (arg == "--ignore-eos") ignore_eos = true;
             else if (arg == "--dump-logits") dump_logits_path = need_val("--dump-logits");
             else if (arg == "--kv-mode") opts.kv_mode = need_val("--kv-mode");
+            else if (arg == "--kv-calib") opts.kv_calib_path = need_val("--kv-calib");
+            else if (arg == "--draft-kv-calib") draft_kv_calib_path = need_val("--draft-kv-calib");
+            else if (arg == "--kv-sink") {
+                opts.kv_sink = std::stoi(need_val("--kv-sink"));
+                if (opts.kv_sink < 0) throw std::runtime_error("--kv-sink must be >= 0");
+            }
+            else if (arg == "--kv-recency") {
+                opts.kv_recency = std::stoi(need_val("--kv-recency"));
+                if (opts.kv_recency < 0) throw std::runtime_error("--kv-recency must be >= 0");
+            }
             else if (arg == "--head-mode") opts.head_mode = need_val("--head-mode");
             else if (arg == "--draft-head-mode") opts.draft_head_mode = need_val("--draft-head-mode");
             else if (arg == "--draft-stages") opts.draft_stages = std::stoi(need_val("--draft-stages"));
@@ -658,6 +673,14 @@ int main(int argc, char** argv) {
             if (draft_opts.kv_mode == "kvhist20" &&
                 (draft_slm_file.header().head_dim != 128 || !(draft_slm_file.header().flags & slm::kFlagHasKvHist))) {
                 draft_opts.kv_mode = "fp16";
+            }
+            if (draft_opts.kv_mode == "ezlattice") {
+                draft_opts.kv_calib_path = draft_kv_calib_path;
+                if (draft_slm_file.header().head_dim != 128 ||
+                    (draft_opts.kv_calib_path.empty() && !draft_slm_file.has_ezkv())) {
+                    draft_opts.kv_mode = "fp16";
+                    draft_opts.kv_calib_path.clear();
+                }
             }
             if (backend == "cpu") {
                 draft_engine = std::make_unique<slm::CpuAvx512Engine>(draft_slm_file, draft_opts);

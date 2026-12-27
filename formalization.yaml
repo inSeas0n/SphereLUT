@@ -4,8 +4,8 @@ version: "v0.4"
 project:
   name: "SphereLUT & Dual-Bent K(4): Dequantization-Free Lattice-Native LLM Runtime, Sparse-Logit Group STE QAT, and Lean 4.36.0 Formal Proofs"
   description: >-
-    Pure Init-only Lean 4 (v4.36.0, 0 Mathlib) formalization proving all 32 core theorems of
-    SphereLUT v2.2.0 (SpecGrammarLUT & Qwen3 Dense Family) across DualBentK4Proof (6 theorems:
+    Pure Init-only Lean 4 (v4.36.0, 0 Mathlib) formalization proving all 38 core theorems of
+    SphereLUT v2.3.0 (SpecGrammarLUT, Qwen3 Dense & EZ-Lattice KV) across DualBentK4Proof (6 theorems:
     56-byte Dual-Bent K(4) inner-product table parity across all 16,384 line pairs, sign-flip
     symmetry, Chevalley-Warning dim-3 F_2-linear obstruction, and exact codebook-histogram P@V
     linearity), RmsRescalingProof (5 theorems: double-quantization NSR strict excess, strict MSE
@@ -16,13 +16,16 @@ project:
     prefix-KV reuse soundness, dual-engine sync, and mismatch counterexample, T5b 7-phase dynamic
     tool-call automaton equivalence and bounded-call safety, and T6b Qwen3 native single-token
     </think> CRANE equivalence, empty-think prefill equivalence, and lossless reasoning/content
-    partition bijection), and QkNormRotationProof (3 theorems: T6a arbitrary-dimension residual R_1
+    partition bijection), QkNormRotationProof (3 theorems: T6a arbitrary-dimension residual R_1
     QK-RMSNorm invariance, per-head value R_2 attention-output invariance with decoupled q_dim != H,
-    and post-q_proj rotation non-commutativity obstruction). Restated and axiom-pinned in
-    lean/Challenge.lean (32 audited theorems, strictly <= {propext, Classical.choice, Quot.sound}
-    with 14/32 strictly <= {propext, Quot.sound}, 0 sorryAx, 0 native_decide), independently
-    replayed across 5 kernels (Lean 4.36.0, leanchecker-paranoid, nanoda_bin, con-leche, con-ron)
-    and paired with 7 failing negative controls (lean/neg/).
+    and post-q_proj rotation non-commutativity obstruction), and EzKvFusionProof (6 theorems: T7a-T7c
+    post-QK-RMSNorm RoPE mu_k separation, whole-pair permutation commutativity with RoPE, scaled-ortho
+    RoPE norm conservation, Pythagorean band energy conservation, 3-zone softmax partition exactness,
+    and static EZ-KV prefix invariance). Restated and axiom-pinned in lean/Challenge.lean (38 audited
+    theorems, strictly <= {propext, Classical.choice, Quot.sound} with 20/38 strictly <= {propext,
+    Quot.sound}, 3/38 zero-axiom, 0 sorryAx, 0 native_decide), independently replayed across 5 kernels
+    (Lean 4.36.0, leanchecker-paranoid, nanoda_bin, con-leche, con-ron) and paired with 10 failing
+    negative controls (lean/neg/).
   authors:
     - "Jordan D. Endres"
   responsible_maintainers:
@@ -45,13 +48,13 @@ sources:
   - title: "SphereLUT & Dual-Bent K(4): Dequantization-Free Lattice-Native LLM Runtime, Sparse-Logit Group STE QAT, and Lean 4.36.0 Formal Proofs"
     authors:
       - "Jordan D. Endres"
-    id: "https://doi.org/10.5281/zenodo.25451108"
+    id: "https://doi.org/10.5281/zenodo.25168960"
     type: "article"
-    location: "Section 2 & Table 1 (DualBentK4, RmsRescaling, SpecGrammarLUT T1-T5b/T6b, and QkNormRotation T6a)"
+    location: "Section 2 & Table 1 (DualBentK4, RmsRescaling, SpecGrammarLUT T1-T5b/T6b, QkNormRotation T6a, and EzKvFusion T7a-T7c)"
     relationship: "formalizes"
     license: "CC-BY-4.0"
     author_endorsement: "participated"
-    note: "Version v2.2.0 DOI: https://doi.org/10.5281/zenodo.25451108; Concept DOI: https://doi.org/10.5281/zenodo.25168960; manuscript source at paper/main.tex."
+    note: "Concept DOI: https://doi.org/10.5281/zenodo.25168960 (prior archival v2.2.0 DOI: https://doi.org/10.5281/zenodo.25451108); manuscript source at paper/main.tex."
 
 related_formalizations:
   - id: "https://github.com/pmhayden/passive-quantum-memory"
@@ -68,7 +71,7 @@ automation:
       models:
         - "Gemini 4 Neon xHigh"
       framework: "Antigravity"
-      tool_setup: "Pure-Init Lean 4.36.0 Lake build, #guard_msgs exact axiom pinning, 7/7 negative controls, and agy-verify 5-kernel replay"
+      tool_setup: "Pure-Init Lean 4.36.0 Lake build, #guard_msgs exact axiom pinning, 10/10 negative controls, and agy-verify 5-kernel replay"
       cost:
         hardware: "CPU-only Lean 4.36.0 verification (0 B GPU)"
   notes: >-
@@ -82,13 +85,14 @@ automation:
 
 status:
   scope: >-
-    Covers 6 positive Pure-Init Lean 4.36.0 files (DualBentK4Proof.lean, RmsRescalingProof.lean,
-    SpecGrammarProof.lean, QkNormRotationProof.lean, umbrella SphereLUT.lean, and minimal-import
-    Challenge.lean; 68 total positive theorems, 0 sorry, 0 Mathlib) and 7 failing negative controls
-    (lean/neg/). The minimal-import Challenge.lean audits all 32 core paper theorems spanning
-    DualBentK4 (6), RmsRescaling (5), SpecGrammarLUT T1-T5b & T6b (18), and QkNormRotation T6a (3),
-    pinning exact live axioms strictly within {propext, Classical.choice, Quot.sound} (14/32
-    strictly <= {propext, Quot.sound}, 2/32 zero-axiom, 0 sorryAx, 0 native_decide).
+    Covers 7 positive Pure-Init Lean 4.36.0 files (DualBentK4Proof.lean, RmsRescalingProof.lean,
+    SpecGrammarProof.lean, QkNormRotationProof.lean, EzKvFusionProof.lean, umbrella SphereLUT.lean,
+    and minimal-import Challenge.lean; 75 total positive theorems, 0 sorry, 0 Mathlib) and 10 failing
+    negative controls (lean/neg/). The minimal-import Challenge.lean audits all 38 core paper
+    theorems spanning DualBentK4 (6), RmsRescaling (5), SpecGrammarLUT T1-T5b & T6b (18),
+    QkNormRotation T6a (3), and EzKvFusion T7a-T7c (6), pinning exact live axioms strictly within
+    {propext, Classical.choice, Quot.sound} (20/38 strictly <= {propext, Quot.sound}, 3/38
+    zero-axiom, 0 sorryAx, 0 native_decide).
   sorry_count: 0
   sorry_in_definitions: 0
   axioms:
@@ -334,28 +338,67 @@ status:
         - "propext"
         - "Quot.sound"
       comparator_config: "comparator.json"
+    - declaration: "EzKvFusion.post_qknorm_rope_mu_separation"
+      file: "lean/EzKvFusionProof.lean"
+      sorry_count: 0
+      axioms:
+        - "propext"
+        - "Quot.sound"
+      comparator_config: "comparator.json"
+    - declaration: "EzKvFusion.whole_pair_perm_commutes_with_rope"
+      file: "lean/EzKvFusionProof.lean"
+      sorry_count: 0
+      axioms: []
+      comparator_config: "comparator.json"
+    - declaration: "EzKvFusion.rope_scaled_ortho_norm_exact"
+      file: "lean/EzKvFusionProof.lean"
+      sorry_count: 0
+      axioms:
+        - "propext"
+        - "Quot.sound"
+      comparator_config: "comparator.json"
+    - declaration: "EzKvFusion.pythagorean_band_energy_conservation"
+      file: "lean/EzKvFusionProof.lean"
+      sorry_count: 0
+      axioms:
+        - "propext"
+        - "Quot.sound"
+      comparator_config: "comparator.json"
+    - declaration: "EzKvFusion.three_zone_softmax_partition_exact"
+      file: "lean/EzKvFusionProof.lean"
+      sorry_count: 0
+      axioms:
+        - "propext"
+        - "Quot.sound"
+      comparator_config: "comparator.json"
+    - declaration: "EzKvFusion.static_ezkv_prefix_invariance"
+      file: "lean/EzKvFusionProof.lean"
+      sorry_count: 0
+      axioms:
+        - "propext"
+      comparator_config: "comparator.json"
 
 fidelity:
   divergences: >-
-    All 32 core theorems in lean/Challenge.lean are 100% Pure-Init Lean 4.36.0 (0 Mathlib,
+    All 38 core theorems in lean/Challenge.lean are 100% Pure-Init Lean 4.36.0 (0 Mathlib,
     0 sorryAx, 0 native_decide), formalized over exact integer/rational (Nat/Int/PosQ) arithmetic
-    and abstract grammar-DFA, positional KV-cache, per-head QK-RMSNorm rotation, and 9-phase
-    Qwen3 CRANE/agentic FSM state models.
+    and abstract grammar-DFA, positional KV-cache, per-head QK-RMSNorm rotation, 3-zone EZ-Lattice
+    KV fusion, and 9-phase Qwen3 CRANE/agentic FSM state models.
     Theorem T1 explicitly scopes exact Leviathan-Kalman target-distribution identity to exact
     head_mode=fp16 target probabilities, and Theorem T3 assumes orthogonal equal-norm stage vectors.
     Floating-point QAT training, CUDA sm_89 dynamic NVRTC / Zen 5 AVX-512 throughput benchmarks,
-    128/128 PyTorch parity checks, and live MicroOre v2 Z3 HTTP server gates are validated in Python
-    and C++20 and SHA-256 pinned in results/ rather than claimed as Lean theorems.
+    3-way EZ-Lattice KV parity checks, and live MicroOre v2 Z3 HTTP server gates are validated in
+    Python and C++20 and SHA-256 pinned in results/ rather than claimed as Lean theorems.
 
 review:
   status: "author-verified"
   notes: >-
-    Verified end-to-end via Pure-Init Lean 4.36.0 Lake build (19 jobs, 0 sorry, 0 warnings),
-    strict Challenge.lean #guard_msgs exact axiom pinning (32/32 theorems <= {propext,
-    Classical.choice, Quot.sound}; 14/32 strictly <= {propext, Quot.sound}; 2/32 zero-axiom),
+    Verified end-to-end via Pure-Init Lean 4.36.0 Lake build (0 sorry, 0 warnings),
+    strict Challenge.lean #guard_msgs exact axiom pinning (38/38 theorems <= {propext,
+    Classical.choice, Quot.sound}; 20/38 strictly <= {propext, Quot.sound}; 3/38 zero-axiom),
     isolated temp-copy T2-HN1 axiom-pollution rejection (both sorry and Classical.choice fail
-    #guard_msgs), 7/7 failing negative controls (lean/neg/), CPU-only pytest suite (0 B GPU),
-    and agy-verify publish-audit --repo SphereLUT --paranoid --palomar-ready --pretty passing
+    #guard_msgs), 10/10 failing negative controls (lean/neg/), full pytest suite,
+    and agy-verify publish-audit --repos SphereLUT --paranoid --palomar-ready --pretty passing
     all 5 kernels (lean-kernel-challenge, leanchecker-paranoid, nanoda_bin, con-leche, con-ron).
 
 alignment:
@@ -400,4 +443,8 @@ alignment:
     - source: "Paper Theorem T6b (Qwen3 Native Single-Token </think> CRANE F+D Equivalence, Empty-Think Prefill Equivalence & Lossless Partition Bijection)"
       lean: "SpecGrammarLUT.{qwen3_native_think_fd_obs_equiv,qwen3_disable_thinking_prefix_equiv,qwen3_think_partition_bijection}"
       file: "lean/SpecGrammarProof.lean"
+      status: "Proved"
+    - source: "Paper Theorem Family T7a-T7c (EZ-Lattice KV Post-QK-RMSNorm RoPE mu_k Separation, Whole-Pair Permutation Commutativity, Scaled-Ortho RoPE Norm, Pythagorean Band Conservation, 3-Zone Softmax Partition & Static Prefix Invariance)"
+      lean: "EzKvFusion.{post_qknorm_rope_mu_separation,whole_pair_perm_commutes_with_rope,rope_scaled_ortho_norm_exact,pythagorean_band_energy_conservation,three_zone_softmax_partition_exact,static_ezkv_prefix_invariance}"
+      file: "lean/EzKvFusionProof.lean"
       status: "Proved"
