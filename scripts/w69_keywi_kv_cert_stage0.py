@@ -807,7 +807,7 @@ def run_stage0(receipt_path: Path = DEFAULT_RECEIPT_PATH) -> dict[str, Any]:
         "hard_negative_mutants": mutants,
     }
     receipt_path.parent.mkdir(parents=True, exist_ok=True)
-    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8", newline="\n")
     return receipt
 
 
