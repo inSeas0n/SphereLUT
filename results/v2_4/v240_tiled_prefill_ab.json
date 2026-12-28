@@ -1,0 +1,437 @@
+{
+  "schema_version": "spherelut_v240_tiled_prefill_ab_v1",
+  "updated_utc": "2026-12-28T10:31:18.646939+00:00",
+  "cli_bin": "C:\\Antigravity\\SphereLUT-v24-wt\\runtime\\build\\spherelut-cli.exe",
+  "ptx_audit": {
+    "nvrtc_rc": 0,
+    "compile_rc": 0,
+    "include_directives": 0,
+    "warnings_count": 0,
+    "total_kernels_audited": 68,
+    "global_spilling_kernels": {},
+    "tiled_kernels": {
+      "gqa_prefill_ezkv_tiled_g1_kernel": {
+        "stack_bytes": 0,
+        "spill_stores": 0,
+        "spill_loads": 0,
+        "regs": 64,
+        "static_smem_bytes": 17504,
+        "dynamic_smem_bytes": 8192,
+        "total_smem_bytes": 25696
+      },
+      "gqa_prefill_ezkv_tiled_g2_kernel": {
+        "stack_bytes": 0,
+        "spill_stores": 0,
+        "spill_loads": 0,
+        "regs": 80,
+        "static_smem_bytes": 17504,
+        "dynamic_smem_bytes": 16384,
+        "total_smem_bytes": 33888
+      },
+      "gqa_prefill_ezkv_tiled_g4_kernel": {
+        "stack_bytes": 0,
+        "spill_stores": 0,
+        "spill_loads": 0,
+        "regs": 128,
+        "static_smem_bytes": 17504,
+        "dynamic_smem_bytes": 32768,
+        "total_smem_bytes": 50272
+      },
+      "gqa_prefill_ezkv_tiled_g5_kernel": {
+        "stack_bytes": 0,
+        "spill_stores": 0,
+        "spill_loads": 0,
+        "regs": 153,
+        "static_smem_bytes": 17504,
+        "dynamic_smem_bytes": 40960,
+        "total_smem_bytes": 58464
+      },
+      "gqa_prefill_ezkv_tiled_g7_kernel": {
+        "stack_bytes": 0,
+        "spill_stores": 0,
+        "spill_loads": 0,
+        "regs": 147,
+        "static_smem_bytes": 17504,
+        "dynamic_smem_bytes": 32768,
+        "total_smem_bytes": 50272
+      },
+      "gqa_prefill_ezkv_tiled_g8_kernel": {
+        "stack_bytes": 0,
+        "spill_stores": 0,
+        "spill_loads": 0,
+        "regs": 128,
+        "static_smem_bytes": 17504,
+        "dynamic_smem_bytes": 32768,
+        "total_smem_bytes": 50272
+      }
+    }
+  },
+  "quiescence_gate": {
+    "passed": true,
+    "sample_1": {
+      "timestamp_utc": "2026-12-28T10:11:08.575725+00:00",
+      "gpu_name": "NVIDIA GeForce RTX 4070 Ti SUPER",
+      "util_gpu_pct": 7.0,
+      "cur_sm_mhz": 2655.0,
+      "max_sm_mhz": 3135.0,
+      "power_w": 46.37,
+      "used_mib": 1156.0,
+      "free_mib": 14906.0,
+      "total_mib": 16376.0,
+      "compute_procs": [],
+      "ollama_size_vram_bytes": 0
+    },
+    "sample_2": {
+      "timestamp_utc": "2026-12-28T10:11:12.200640+00:00",
+      "gpu_name": "NVIDIA GeForce RTX 4070 Ti SUPER",
+      "util_gpu_pct": 22.0,
+      "cur_sm_mhz": 450.0,
+      "max_sm_mhz": 3135.0,
+      "power_w": 25.05,
+      "used_mib": 1156.0,
+      "free_mib": 14906.0,
+      "total_mib": 16376.0,
+      "compute_procs": [],
+      "ollama_size_vram_bytes": 0
+    }
+  },
+  "qwen3_14b": {
+    "model_slm": "C:\\Antigravity\\SphereLUT\\results\\v2_2\\ckpt_qwen3_14b_k4_5st_qat\\qwen3_14b_k4_5st_2.56b_qat.slm",
+    "ezkv_sidecar": "C:\\Antigravity\\SphereLUT-v24-wt\\results\\v2_3\\qwen3_14b.ezkv",
+    "gqa_rep": 5,
+    "context_ab": [
+      {
+        "max_context": 4096,
+        "prompt_tokens": 3840,
+        "n_predict": 64,
+        "untiled_source": "fresh_paired_same_binary",
+        "untiled_v23": {
+          "status": "ok",
+          "mode": "untiled_v23",
+          "n_prompt": 3840,
+          "n_predict": 64,
+          "prefill_ms": 4781.57,
+          "prefill_tok_s": 803.08,
+          "decode_ms": 1009.51,
+          "decode_tok_s": 63.4,
+          "engine_peak_vram_gib": 5.7598,
+          "engine_active_mem_gib": 5.5822,
+          "hw_peak_vram_gib": 7.0684,
+          "hw_delta_vram_gib": 5.9395
+        },
+        "tiled_v24": {
+          "status": "ok",
+          "mode": "tiled_v24",
+          "n_prompt": 3840,
+          "n_predict": 64,
+          "prefill_ms": 3932.85,
+          "prefill_tok_s": 976.39,
+          "decode_ms": 981.55,
+          "decode_tok_s": 65.2,
+          "engine_peak_vram_gib": 5.7598,
+          "engine_active_mem_gib": 5.5822,
+          "hw_peak_vram_gib": 7.0684,
+          "hw_delta_vram_gib": 5.9395
+        },
+        "prefill_speedup_x": 1.2158,
+        "decode_ratio_vs_untiled": 1.0284,
+        "greedy_mismatches_vs_untiled": 0
+      },
+      {
+        "max_context": 32768,
+        "prompt_tokens": 32512,
+        "n_predict": 64,
+        "untiled_source": "fresh_paired_same_binary",
+        "untiled_v23": {
+          "status": "ok",
+          "mode": "untiled_v23",
+          "n_prompt": 32512,
+          "n_predict": 64,
+          "prefill_ms": 142229.11,
+          "prefill_tok_s": 228.59,
+          "decode_ms": 1410.01,
+          "decode_tok_s": 45.39,
+          "engine_peak_vram_gib": 6.3203,
+          "engine_active_mem_gib": 6.1436,
+          "hw_peak_vram_gib": 7.6328,
+          "hw_delta_vram_gib": 6.5039
+        },
+        "tiled_v24": {
+          "status": "ok",
+          "mode": "tiled_v24",
+          "n_prompt": 32512,
+          "n_predict": 64,
+          "prefill_ms": 69370.03,
+          "prefill_tok_s": 468.68,
+          "decode_ms": 1380.32,
+          "decode_tok_s": 46.37,
+          "engine_peak_vram_gib": 6.3203,
+          "engine_active_mem_gib": 6.1436,
+          "hw_peak_vram_gib": 7.6299,
+          "hw_delta_vram_gib": 6.501
+        },
+        "prefill_speedup_x": 2.0503,
+        "decode_ratio_vs_untiled": 1.0216,
+        "greedy_mismatches_vs_untiled": 16
+      },
+      {
+        "max_context": 65536,
+        "prompt_tokens": 65280,
+        "n_predict": 64,
+        "untiled_source": "v230_ezkv_scorecard_reference",
+        "untiled_v23": {
+          "status": "ok",
+          "n_prompt": 65280,
+          "n_predict": 64,
+          "prefill_ms": 494183.46,
+          "prefill_tok_s": 132.1,
+          "decode_ms": 1804.99,
+          "decode_tok_s": 35.46,
+          "engine_peak_vram_gib": 6.959,
+          "engine_active_mem_gib": 6.7852,
+          "hw_peak_vram_gib": 7.9023,
+          "hw_delta_vram_gib": 7.2617,
+          "draft_proposed": 0,
+          "draft_accepted": 0,
+          "acceptance_rate_pct": null
+        },
+        "tiled_v24": {
+          "status": "ok",
+          "mode": "tiled_v24",
+          "n_prompt": 65280,
+          "n_predict": 64,
+          "prefill_ms": 226107.29,
+          "prefill_tok_s": 288.71,
+          "decode_ms": 1822.66,
+          "decode_tok_s": 35.11,
+          "engine_peak_vram_gib": 6.9609,
+          "engine_active_mem_gib": 6.7852,
+          "hw_peak_vram_gib": 8.2891,
+          "hw_delta_vram_gib": 7.1602
+        },
+        "prefill_speedup_x": 2.1856,
+        "decode_ratio_vs_untiled": 0.9901,
+        "greedy_mismatches_vs_untiled": null
+      }
+    ],
+    "niah_32k": {
+      "n_passed": 6,
+      "n_total": 6,
+      "pass_rate_pct": 100.0,
+      "all_needles_in_zone1": true,
+      "hw_peak_vram_gib": 7.7285,
+      "depths": [
+        {
+          "depth": 0.05,
+          "needle_approx_pos": 1590,
+          "prompt_tokens": 31915,
+          "in_zone1_compressed": true,
+          "expected_code": "482917",
+          "model_answer": "482917",
+          "passed": true,
+          "prefill_ms": 0.0,
+          "decode_ms": 0.0,
+          "wall_ms": 67657.0
+        },
+        {
+          "depth": 0.2,
+          "needle_approx_pos": 6360,
+          "prompt_tokens": 31915,
+          "in_zone1_compressed": true,
+          "expected_code": "739204",
+          "model_answer": "739204",
+          "passed": true,
+          "prefill_ms": 0.0,
+          "decode_ms": 0.0,
+          "wall_ms": 67841.82
+        },
+        {
+          "depth": 0.4,
+          "needle_approx_pos": 12720,
+          "prompt_tokens": 31915,
+          "in_zone1_compressed": true,
+          "expected_code": "195843",
+          "model_answer": "195843",
+          "passed": true,
+          "prefill_ms": 0.0,
+          "decode_ms": 0.0,
+          "wall_ms": 68650.26
+        },
+        {
+          "depth": 0.6,
+          "needle_approx_pos": 19080,
+          "prompt_tokens": 31915,
+          "in_zone1_compressed": true,
+          "expected_code": "604721",
+          "model_answer": "604721",
+          "passed": true,
+          "prefill_ms": 0.0,
+          "decode_ms": 0.0,
+          "wall_ms": 68246.1
+        },
+        {
+          "depth": 0.8,
+          "needle_approx_pos": 25440,
+          "prompt_tokens": 31915,
+          "in_zone1_compressed": true,
+          "expected_code": "851396",
+          "model_answer": "851396",
+          "passed": true,
+          "prefill_ms": 0.0,
+          "decode_ms": 0.0,
+          "wall_ms": 67772.54
+        },
+        {
+          "depth": 0.95,
+          "needle_approx_pos": 30210,
+          "prompt_tokens": 31915,
+          "in_zone1_compressed": true,
+          "expected_code": "327618",
+          "model_answer": "327618",
+          "passed": true,
+          "prefill_ms": 0.0,
+          "decode_ms": 0.0,
+          "wall_ms": 67769.85
+        }
+      ]
+    }
+  },
+  "qwen25_7b_instruct": {
+    "model_slm": "C:\\Antigravity\\SphereLUT\\results\\v2_1\\qwen25_7b_instruct_k4_5st_2.56b_qat.slm",
+    "ezkv_sidecar": "C:\\Antigravity\\SphereLUT-v24-wt\\results\\v2_3\\qwen25_7b.ezkv",
+    "gqa_rep": 7,
+    "context_ab": [
+      {
+        "max_context": 4096,
+        "prompt_tokens": 3840,
+        "n_predict": 64,
+        "untiled_source": "fresh_paired_same_binary",
+        "untiled_v23": {
+          "status": "ok",
+          "mode": "untiled_v23",
+          "n_prompt": 3840,
+          "n_predict": 64,
+          "prefill_ms": 2288.91,
+          "prefill_tok_s": 1677.65,
+          "decode_ms": 585.81,
+          "decode_tok_s": 109.25,
+          "engine_peak_vram_gib": 3.2363,
+          "engine_active_mem_gib": 3.0759,
+          "hw_peak_vram_gib": 4.5469,
+          "hw_delta_vram_gib": 3.415
+        },
+        "tiled_v24": {
+          "status": "ok",
+          "mode": "tiled_v24",
+          "n_prompt": 3840,
+          "n_predict": 64,
+          "prefill_ms": 1939.94,
+          "prefill_tok_s": 1979.44,
+          "decode_ms": 587.62,
+          "decode_tok_s": 108.91,
+          "engine_peak_vram_gib": 3.2363,
+          "engine_active_mem_gib": 3.0759,
+          "hw_peak_vram_gib": 4.5469,
+          "hw_delta_vram_gib": 3.415
+        },
+        "prefill_speedup_x": 1.1799,
+        "decode_ratio_vs_untiled": 0.9969,
+        "greedy_mismatches_vs_untiled": 0
+      },
+      {
+        "max_context": 32768,
+        "prompt_tokens": 32512,
+        "n_predict": 64,
+        "untiled_source": "fresh_paired_same_binary",
+        "untiled_v23": {
+          "status": "ok",
+          "mode": "untiled_v23",
+          "n_prompt": 32512,
+          "n_predict": 64,
+          "prefill_ms": 62070.09,
+          "prefill_tok_s": 523.79,
+          "decode_ms": 823.21,
+          "decode_tok_s": 77.74,
+          "engine_peak_vram_gib": 3.4414,
+          "engine_active_mem_gib": 3.2818,
+          "hw_peak_vram_gib": 4.7539,
+          "hw_delta_vram_gib": 3.6221
+        },
+        "tiled_v24": {
+          "status": "ok",
+          "mode": "tiled_v24",
+          "n_prompt": 32512,
+          "n_predict": 64,
+          "prefill_ms": 38371.64,
+          "prefill_tok_s": 847.29,
+          "decode_ms": 828.57,
+          "decode_tok_s": 77.24,
+          "engine_peak_vram_gib": 3.4414,
+          "engine_active_mem_gib": 3.2818,
+          "hw_peak_vram_gib": 4.7539,
+          "hw_delta_vram_gib": 3.6221
+        },
+        "prefill_speedup_x": 1.6176,
+        "decode_ratio_vs_untiled": 0.9936,
+        "greedy_mismatches_vs_untiled": 21
+      }
+    ],
+    "niah_32k": {
+      "n_passed": 4,
+      "n_total": 4,
+      "pass_rate_pct": 100.0,
+      "all_needles_in_zone1": true,
+      "hw_peak_vram_gib": 4.7686,
+      "depths": [
+        {
+          "depth": 0.1,
+          "needle_approx_pos": 3180,
+          "prompt_tokens": 31911,
+          "in_zone1_compressed": true,
+          "expected_code": "482917",
+          "model_answer": "482917",
+          "passed": true,
+          "prefill_ms": 0.0,
+          "decode_ms": 0.0,
+          "wall_ms": 37536.49
+        },
+        {
+          "depth": 0.35,
+          "needle_approx_pos": 11130,
+          "prompt_tokens": 31911,
+          "in_zone1_compressed": true,
+          "expected_code": "739204",
+          "model_answer": "739204",
+          "passed": true,
+          "prefill_ms": 0.0,
+          "decode_ms": 0.0,
+          "wall_ms": 37540.22
+        },
+        {
+          "depth": 0.65,
+          "needle_approx_pos": 20670,
+          "prompt_tokens": 31911,
+          "in_zone1_compressed": true,
+          "expected_code": "195843",
+          "model_answer": "195843",
+          "passed": true,
+          "prefill_ms": 0.0,
+          "decode_ms": 0.0,
+          "wall_ms": 37520.1
+        },
+        {
+          "depth": 0.9,
+          "needle_approx_pos": 28620,
+          "prompt_tokens": 31911,
+          "in_zone1_compressed": true,
+          "expected_code": "604721",
+          "model_answer": "604721",
+          "passed": true,
+          "prefill_ms": 0.0,
+          "decode_ms": 0.0,
+          "wall_ms": 37531.31
+        }
+      ]
+    }
+  }
+}
