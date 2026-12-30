@@ -1048,4 +1048,102 @@ example :
 #guard_msgs (whitespace := lax) in
 #print axioms ZipBackLithe.zipback_lithe_concrete_non_vacuity_witness
 
+/-! ## Theorem Family T10: Certified Split-K Sink+Recency-Seeded Sparse-Page EZ-KV Decode -/
+
+example (init tau s : Int) (seedScores allScores : List Int)
+    (hsub : ∀ x, x ∈ seedScores → x ∈ allScores)
+    (hskip : s ≤ CertifiedPageSkip.listMax init seedScores - tau) :
+    CertifiedPageSkip.listMax init seedScores ≤ CertifiedPageSkip.listMax init allScores ∧
+    s ≤ CertifiedPageSkip.listMax init allScores - tau :=
+  CertifiedPageSkip.splitk_seed_monotonicity init tau s seedScores allScores hsub hskip
+
+example (epsW : Int) (xs : List (Int × Int))
+    (hcap : CertifiedPageSkip.AllWeightCapped epsW xs) :
+    0 ≤ CertifiedPageSkip.weightTotal xs ∧
+    CertifiedPageSkip.weightTotal xs ≤ (xs.length : Int) * epsW :=
+  CertifiedPageSkip.omitted_mass_cardinality_bound epsW xs hcap
+
+example (epsW vMax : Int) (kept omitted : List (Int × Int))
+    (hv : 0 ≤ vMax)
+    (hkept_b : CertifiedPageSkip.AllBounded vMax kept)
+    (homit_b : CertifiedPageSkip.AllBounded vMax omitted)
+    (homit_c : CertifiedPageSkip.AllWeightCapped epsW omitted)
+    (hz_pos : 0 < CertifiedPageSkip.weightTotal kept) :
+    let nKeep := CertifiedPageSkip.weightedSum kept
+    let nSkip := CertifiedPageSkip.weightedSum omitted
+    let zKeep := CertifiedPageSkip.weightTotal kept
+    let wSkip := CertifiedPageSkip.weightTotal omitted
+    CertifiedPageSkip.absInt (nKeep * (zKeep + wSkip) - (nKeep + nSkip) * zKeep)
+      ≤ 2 * ((omitted.length : Int) * epsW) * zKeep * vMax :=
+  CertifiedPageSkip.omitted_mass_and_output_perturbation_exact epsW vMax kept omitted hv hkept_b homit_b homit_c hz_pos
+
+example (G : Nat) (tau : Int) (blockMax mSeed mTrue : Nat → Int)
+    (hseed : ∀ g, g < G → mSeed g ≤ mTrue g)
+    (hgate : ∀ g, g < G → blockMax g ≤ mSeed g - tau) :
+    ∀ g, g < G → ∀ s, s ≤ blockMax g → s ≤ mTrue g - tau :=
+  CertifiedPageSkip.gqa_union_page_skip_sound G tau blockMax mSeed mTrue hseed hgate
+
+example (epsW : Int) (w0 w1 : List (Int × Int))
+    (hc0 : CertifiedPageSkip.AllWeightCapped epsW w0)
+    (hc1 : CertifiedPageSkip.AllWeightCapped epsW w1) :
+    CertifiedPageSkip.AllWeightCapped epsW (w0 ++ w1) ∧
+    CertifiedPageSkip.weightTotal (w0 ++ w1) ≤ ((w0.length + w1.length : Nat) : Int) * epsW :=
+  CertifiedPageSkip.warp_partition_skip_sound epsW w0 w1 hc0 hc1
+
+example (n : Nat) (a b : Nat → Int) :
+    CertifiedPageSkip.dotN n a b * CertifiedPageSkip.dotN n a b
+      ≤ CertifiedPageSkip.sqNormN n a * CertifiedPageSkip.sqNormN n b :=
+  CertifiedPageSkip.cauchy_schwarz_sq_int n a b
+
+example (d : Nat) (q k c : Nat → Int) (rSq : Int)
+    (hr : CertifiedPageSkip.sqNormN d (CertifiedPageSkip.vecSub k c) ≤ rSq) :
+    CertifiedPageSkip.dotN d q (CertifiedPageSkip.vecSub k c)
+      * CertifiedPageSkip.dotN d q (CertifiedPageSkip.vecSub k c)
+      ≤ CertifiedPageSkip.sqNormN d q * rSq :=
+  CertifiedPageSkip.page_envelope_cs_sq_sound d q k c rSq hr
+
+example :
+    let seedScores : List Int := [20, 18]
+    let allScores : List Int := [20, 18, 4, 2, 19]
+    let kept : List (Int × Int) := [(1000, 5), (500, -3)]
+    let omitted : List (Int × Int) := [(1, 8), (1, -6)]
+    CertifiedPageSkip.listMax (-100) seedScores ≤ CertifiedPageSkip.listMax (-100) allScores ∧
+    CertifiedPageSkip.absInt
+      (CertifiedPageSkip.weightedSum kept * (CertifiedPageSkip.weightTotal kept + CertifiedPageSkip.weightTotal omitted)
+       - (CertifiedPageSkip.weightedSum kept + CertifiedPageSkip.weightedSum omitted) * CertifiedPageSkip.weightTotal kept)
+      ≤ 2 * ((omitted.length : Int) * 1) * CertifiedPageSkip.weightTotal kept * 10 :=
+  CertifiedPageSkip.pageskip_concrete_non_vacuity_witness
+
+/-- info: 'CertifiedPageSkip.splitk_seed_monotonicity' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertifiedPageSkip.splitk_seed_monotonicity
+
+/-- info: 'CertifiedPageSkip.omitted_mass_cardinality_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertifiedPageSkip.omitted_mass_cardinality_bound
+
+/-- info: 'CertifiedPageSkip.omitted_mass_and_output_perturbation_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertifiedPageSkip.omitted_mass_and_output_perturbation_exact
+
+/-- info: 'CertifiedPageSkip.gqa_union_page_skip_sound' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertifiedPageSkip.gqa_union_page_skip_sound
+
+/-- info: 'CertifiedPageSkip.warp_partition_skip_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertifiedPageSkip.warp_partition_skip_sound
+
+/-- info: 'CertifiedPageSkip.cauchy_schwarz_sq_int' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertifiedPageSkip.cauchy_schwarz_sq_int
+
+/-- info: 'CertifiedPageSkip.page_envelope_cs_sq_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertifiedPageSkip.page_envelope_cs_sq_sound
+
+/-- info: 'CertifiedPageSkip.pageskip_concrete_non_vacuity_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms CertifiedPageSkip.pageskip_concrete_non_vacuity_witness
+
 end SphereLUT.Challenge

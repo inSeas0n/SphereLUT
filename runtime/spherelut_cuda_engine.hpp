@@ -499,6 +499,24 @@ public:
             ez_rec_tokens_ = (opts.kv_recency >= 0) ? opts.kv_recency : static_cast<int>(ez_calib.recency_tokens);
             ez_rec_ring_ = ezkv_recency_ring_size(ez_rec_tokens_);
             ez_rec_ring_mask_ = (ez_rec_ring_ > 0) ? (ez_rec_ring_ - 1) : 0;
+            ez_skip_tau_ = opts.kv_skip_tau;
+#ifdef _WIN32
+            if (ez_skip_tau_ == 0.0f) {
+                char env_buf[64]{};
+                DWORD env_n = GetEnvironmentVariableA("SPHERELUT_EZKV_SKIP_TAU", env_buf, static_cast<DWORD>(sizeof(env_buf)));
+                if (env_n > 0 && env_n < sizeof(env_buf)) {
+                    float v = std::strtof(env_buf, nullptr);
+                    if (std::isfinite(v) && v > 0.0f) ez_skip_tau_ = v;
+                }
+            }
+#else
+            if (ez_skip_tau_ == 0.0f) {
+                if (const char* env_s = std::getenv("SPHERELUT_EZKV_SKIP_TAU"); env_s && env_s[0]) {
+                    float v = std::strtof(env_s, nullptr);
+                    if (std::isfinite(v) && v > 0.0f) ez_skip_tau_ = v;
+                }
+            }
+#endif
         }
         if (use_mips10_ && !(hdr_.flags & kFlagHasMips)) {
             throw std::runtime_error("SLM file lacks mips10 index");
@@ -2193,7 +2211,7 @@ private:
                        &k1_l, &k2_l, &k3_l, &v2_l, &sc_l,
                        &d_flash_o_, &d_flash_m_, &d_flash_l_,
                        &d_pos_, &num_q_heads_, &num_kv_heads_, &max_ctx_,
-                       &ez_sink_tokens_, &ez_rec_tokens_, &ez_rec_ring_mask_, &nsp};
+                       &ez_sink_tokens_, &ez_rec_tokens_, &ez_rec_ring_mask_, &nsp, &ez_skip_tau_};
         cu_check(cu_.cuLaunchKernel(fn_ezkv_flash_split_, ez_grid_x_, nsp, 1,
                                     128, 1, 1, 0, stream_, fsa, nullptr), "ezkv_flash_split");
 
@@ -2236,7 +2254,7 @@ private:
                            &k1_l, &k2_l, &k3_l, &v2_l, &sc_l,
                            &d_flash_o_, &d_flash_m_, &d_flash_l_,
                            &d_pos_, &BT, &num_q_heads_, &num_kv_heads_, &max_ctx_,
-                           &ez_sink_tokens_, &ez_rec_tokens_, &ez_rec_ring_mask_, &nsp};
+                           &ez_sink_tokens_, &ez_rec_tokens_, &ez_rec_ring_mask_, &nsp, &ez_skip_tau_};
             cu_check(cu_.cuLaunchKernel(fn_ezkv_flash_split_batch_, ez_grid_x_, nsp, BT,
                                         128, 1, 1, 0, stream_, fsa, nullptr), "ezkv_flash_split_batch");
             void* fa2[] = {&d_flash_o_, &d_flash_m_, &d_flash_l_, &d_attn_out_,
@@ -2830,6 +2848,7 @@ private:
     int ez_tiled_grid_z_ = 1;
     unsigned int ez_tiled_dyn_smem_ = 0;
     bool ez_prefill_untiled_ = false;
+    float ez_skip_tau_ = 0.0f;
     CUfunction fn_lm_head_bf16_ = nullptr;
     CUfunction fn_lm_head_bf16_batch_ = nullptr;
     CUfunction fn_argmax_batch_ = nullptr;

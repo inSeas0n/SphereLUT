@@ -338,6 +338,12 @@ int main(int argc, char** argv) {
                 opts.kv_recency = std::stoi(need_val("--kv-recency"));
                 if (opts.kv_recency < 0) throw std::runtime_error("--kv-recency must be >= 0");
             }
+            else if (arg == "--kv-skip-tau") {
+                opts.kv_skip_tau = std::stof(need_val("--kv-skip-tau"));
+                if (!std::isfinite(opts.kv_skip_tau) || opts.kv_skip_tau < 0.0f) {
+                    throw std::runtime_error("--kv-skip-tau must be a finite float >= 0");
+                }
+            }
             else if (arg == "--head-mode") opts.head_mode = need_val("--head-mode");
             else if (arg == "--draft-head-mode") opts.draft_head_mode = need_val("--draft-head-mode");
             else if (arg == "--draft-stages") opts.draft_stages = std::stoi(need_val("--draft-stages"));

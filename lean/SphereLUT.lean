@@ -5,6 +5,7 @@ import QkNormRotationProof
 import EzKvFusionProof
 import KeyWiCertProof
 import ZipBackLitheProof
+import CertifiedPageSkipProof
 
 /-!
 # SphereLUT & SpecGrammarLUT Umbrella Library (`SphereLUT.lean`)

@@ -4846,6 +4846,7 @@ __device__ __forceinline__ void gqa_ezkv_flash_core_g(
     const unsigned char* __restrict__ k_e8q_codes,
     const unsigned short* __restrict__ v_nve8_codes,
     const unsigned int* __restrict__ kv_scales_u32,
+    float skip_tau,
     float (&out_o_tid)[G],
     float (&out_m)[G],
     float (&out_l)[G]
@@ -4875,6 +4876,8 @@ __device__ __forceinline__ void gqa_ezkv_flash_core_g(
     __shared__ __align__(16) float s_tile_wv[G * 128];
     __shared__ __align__(16) EzTileUnion s_tu;
     __shared__ float s_red[G * 4];
+    __shared__ float s_seed_m[G];
+    __shared__ unsigned int s_tok_active[4];
     __shared__ unsigned char s_zone[128];
     __shared__ int s_flags[2];
 
@@ -4943,6 +4946,77 @@ __device__ __forceinline__ void gqa_ezkv_flash_core_g(
         l_run[g] = 0.0f;
         o_fp16[g] = 0.0f;
         o_ez_rot[g] = 0.0f;
+    }
+
+    // T10a Certified Fast 12-Token Sink+Recency Lower-Bound Pre-Seed (4 Sinks + 8 Recency -> 5.7x lighter, 0 cross-CTA sync!)
+    if (skip_tau > 0.0f) {
+        const int n_rec_avail = (rec_tokens > 0 && seq_len > rec_start) ? (seq_len - rec_start) : 0;
+        const int n_rec_seed = (n_rec_avail > 8) ? 8 : n_rec_avail;
+        const int rec_seed_start = seq_len - n_rec_seed;
+        const int n_seed_tot = n_sink + n_rec_seed;
+        float sd_max[G];
+        #pragma unroll
+        for (int g = 0; g < G; ++g) sd_max[g] = -1e30f;
+        if ((int)tid < n_seed_tot) {
+            const int idx = (int)tid;
+            const unsigned short* kp = nullptr;
+            if (idx < n_sink) {
+                kp = ks_base + (unsigned long long)idx * 128ULL;
+            } else if (kr_base != nullptr) {
+                int pos = rec_seed_start + (idx - n_sink);
+                if (__ldg(&rec_slot_pos[pos & rec_ring_mask]) == pos) {
+                    kp = kr_base + (unsigned long long)(pos & rec_ring_mask) * 128ULL;
+                }
+            }
+            if (kp != nullptr) {
+                float acc_s[G];
+                #pragma unroll
+                for (int g = 0; g < G; ++g) acc_s[g] = 0.0f;
+                const uint4* kp4 = reinterpret_cast<const uint4*>(kp);
+                #pragma unroll 4
+                for (int i = 0; i < 16; ++i) {
+                    uint4 raw = __ldg(&kp4[i]);
+                    float k0 = fp16_to_f32((unsigned short)(raw.x & 0xFFFFu));
+                    float k1 = fp16_to_f32((unsigned short)(raw.x >> 16));
+                    float k2 = fp16_to_f32((unsigned short)(raw.y & 0xFFFFu));
+                    float k3 = fp16_to_f32((unsigned short)(raw.y >> 16));
+                    float k4 = fp16_to_f32((unsigned short)(raw.z & 0xFFFFu));
+                    float k5 = fp16_to_f32((unsigned short)(raw.z >> 16));
+                    float k6 = fp16_to_f32((unsigned short)(raw.w & 0xFFFFu));
+                    float k7 = fp16_to_f32((unsigned short)(raw.w >> 16));
+                    int d = i << 3;
+                    #pragma unroll
+                    for (int g = 0; g < G; ++g) {
+                        const float4* q4p = reinterpret_cast<const float4*>(s_q_raw + g * 128 + d);
+                        float4 qa = q4p[0];
+                        float4 qb = q4p[1];
+                        float a = acc_s[g];
+                        a = __fmaf_rn(qa.x, k0, a);
+                        a = __fmaf_rn(qa.y, k1, a);
+                        a = __fmaf_rn(qa.z, k2, a);
+                        a = __fmaf_rn(qa.w, k3, a);
+                        a = __fmaf_rn(qb.x, k4, a);
+                        a = __fmaf_rn(qb.y, k5, a);
+                        a = __fmaf_rn(qb.z, k6, a);
+                        a = __fmaf_rn(qb.w, k7, a);
+                        acc_s[g] = a;
+                    }
+                }
+                #pragma unroll
+                for (int g = 0; g < G; ++g) {
+                    sd_max[g] = acc_s[g] * 0.08838834764831845f;
+                }
+            }
+        }
+        // All <= 12 seed threads reside in Warp 0 -> single warp_reduce_max (0 s_red traffic!)
+        if (wid == 0u) {
+            #pragma unroll
+            for (int g = 0; g < G; ++g) {
+                float wm = warp_reduce_max(sd_max[g]);
+                if (lane == 0u) s_seed_m[g] = wm;
+            }
+        }
+        __syncthreads();
     }
 
     for (int pg0 = p0; pg0 < p1; pg0 += 8) {
@@ -5159,17 +5233,7 @@ __device__ __forceinline__ void gqa_ezkv_flash_core_g(
         // Barrier before reusing union s_tu (pg_cs -> vc)
         __syncthreads();
 
-        // Coalesced 128-bit staging of Zone-1 Value codes (overlapped before softmax barrier!)
-        const bool need_ez_v = pure_ez || (s_flags[1] != 0);
-        if (need_ez_v) {
-            const int total_u4 = tile_len * 2;
-            uint4* s_vc_u4 = reinterpret_cast<uint4*>(s_tu.vc);
-            const uint4* v_src_u4 = reinterpret_cast<const uint4*>(v2_base + (unsigned long long)t_base * 16ULL);
-            s_vc_u4[tid]       = ((int)tid       < total_u4) ? __ldg(&v_src_u4[tid])       : make_uint4(0u, 0u, 0u, 0u);
-            s_vc_u4[tid + 128] = ((int)tid + 128 < total_u4) ? __ldg(&v_src_u4[tid + 128]) : make_uint4(0u, 0u, 0u, 0u);
-        }
-
-        // Stage B: Online Softmax across all G heads (reuses dot[G] transiently -> 0 extra reg arrays!)
+        // Stage B: Warp-max reduction first so sparse pure-EZ tiles can skip dead warps & dead tiles!
         #pragma unroll
         for (int g = 0; g < G; ++g) {
             float tmax = warp_reduce_max(dot[g]);
@@ -5177,12 +5241,55 @@ __device__ __forceinline__ void gqa_ezkv_flash_core_g(
         }
         __syncthreads();
 
+        const bool sparse_pure = (skip_tau > 0.0f) && pure_ez;
+        bool keep_tok = (zone >= 0);
+        if (sparse_pure) {
+            keep_tok = false;
+            if (zone == 1) {
+                #pragma unroll
+                for (int g = 0; g < G; ++g) {
+                    float tm_g = fmaxf(fmaxf(s_red[g * 4 + 0], s_red[g * 4 + 1]),
+                                       fmaxf(s_red[g * 4 + 2], s_red[g * 4 + 3]));
+                    float m_floor = fmaxf(fmaxf(m_run[g], tm_g), s_seed_m[g]);
+                    if (dot[g] > m_floor - skip_tau) keep_tok = true;
+                }
+            }
+            unsigned int w_mask = __ballot_sync(0xFFFFFFFFu, keep_tok);
+            if (lane == 0u) s_tok_active[wid] = w_mask;
+            __syncthreads();
+            if ((s_tok_active[0] | s_tok_active[1] | s_tok_active[2] | s_tok_active[3]) == 0u) {
+                // Entire 128-token tile dominated across all G heads (T10a-T10c):
+                // Skip 4,096 B v2_base DRAM, all expf, and all Stage C2 NV-E8 LUT gathers!
+                __syncthreads();
+                continue;
+            }
+        }
+
+        // Coalesced 128-bit staging of Zone-1 Value codes (warp-gated under sparse_pure -> T10d!)
+        const bool need_ez_v = pure_ez || (s_flags[1] != 0);
+        if (need_ez_v) {
+            const int total_u4 = tile_len * 2;
+            uint4* s_vc_u4 = reinterpret_cast<uint4*>(s_tu.vc);
+            const uint4* v_src_u4 = reinterpret_cast<const uint4*>(v2_base + (unsigned long long)t_base * 16ULL);
+            if (sparse_pure) {
+                if (s_tok_active[wid] != 0u) {
+                    int u0 = (int)(wid * 64u + lane);
+                    int u1 = u0 + 32;
+                    s_vc_u4[u0] = (u0 < total_u4) ? __ldg(&v_src_u4[u0]) : make_uint4(0u, 0u, 0u, 0u);
+                    s_vc_u4[u1] = (u1 < total_u4) ? __ldg(&v_src_u4[u1]) : make_uint4(0u, 0u, 0u, 0u);
+                }
+            } else {
+                s_vc_u4[tid]       = ((int)tid       < total_u4) ? __ldg(&v_src_u4[tid])       : make_uint4(0u, 0u, 0u, 0u);
+                s_vc_u4[tid + 128] = ((int)tid + 128 < total_u4) ? __ldg(&v_src_u4[tid + 128]) : make_uint4(0u, 0u, 0u, 0u);
+            }
+        }
+
         #pragma unroll
         for (int g = 0; g < G; ++g) {
             float tm = fmaxf(fmaxf(s_red[g * 4 + 0], s_red[g * 4 + 1]), fmaxf(s_red[g * 4 + 2], s_red[g * 4 + 3]));
             float nm = fmaxf(m_run[g], tm);
             float rs = (l_run[g] > 0.0f) ? expf(m_run[g] - nm) : 0.0f;
-            float p = (zone >= 0) ? expf(dot[g] - nm) : 0.0f;
+            float p = (keep_tok) ? expf(dot[g] - nm) : 0.0f;
             m_run[g] = nm;
             l_run[g] *= rs;
             o_fp16[g] *= rs;
@@ -5226,27 +5333,92 @@ __device__ __forceinline__ void gqa_ezkv_flash_core_g(
             }
         }
 
-        // Stage C2: Zone 1 EZ-body 4-token ILP NV-E8 Value accumulation (decoded ONCE across all G heads!)
+        // Stage C2: Zone 1 EZ-body 4x-ILP NV-E8 Value accumulation (CTA-uniform sparse __ffs 4x-ILP + dense-warp fast path!)
         if (need_ez_v) {
-            const int tile_len4 = (tile_len + 3) & ~3;
-            for (int k = 0; k < tile_len4; k += 4) {
-                unsigned int pk0 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 0) * 16 + (int)d_blk]]);
-                unsigned int pk1 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 1) * 16 + (int)d_blk]]);
-                unsigned int pk2 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 2) * 16 + (int)d_blk]]);
-                unsigned int pk3 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 3) * 16 + (int)d_blk]]);
-                float v0 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk0, bit_pos), neg_c0);
-                float v1 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk1, bit_pos), neg_c0);
-                float v2 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk2, bit_pos), neg_c0);
-                float v3 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk3, bit_pos), neg_c0);
+            if (sparse_pure) {
                 #pragma unroll
-                for (int g = 0; g < G; ++g) {
-                    float4 w4 = *reinterpret_cast<const float4*>(&s_tile_wv[g * 128 + k]);
-                    float a = o_ez_rot[g];
-                    a = __fmaf_rn(w4.x, v0, a);
-                    a = __fmaf_rn(w4.y, v1, a);
-                    a = __fmaf_rn(w4.z, v2, a);
-                    a = __fmaf_rn(w4.w, v3, a);
-                    o_ez_rot[g] = a;
+                for (int w = 0; w < 4; ++w) {
+                    unsigned int m = s_tok_active[w];
+                    if (m == 0u) continue;
+                    const int k_base = w << 5;
+                    if (m == 0xFFFFFFFFu) {
+                        for (int k = k_base; k < k_base + 32; k += 4) {
+                            unsigned int pk0 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 0) * 16 + (int)d_blk]]);
+                            unsigned int pk1 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 1) * 16 + (int)d_blk]]);
+                            unsigned int pk2 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 2) * 16 + (int)d_blk]]);
+                            unsigned int pk3 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 3) * 16 + (int)d_blk]]);
+                            float v0 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk0, bit_pos), neg_c0);
+                            float v1 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk1, bit_pos), neg_c0);
+                            float v2 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk2, bit_pos), neg_c0);
+                            float v3 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk3, bit_pos), neg_c0);
+                            #pragma unroll
+                            for (int g = 0; g < G; ++g) {
+                                float4 w4 = *reinterpret_cast<const float4*>(&s_tile_wv[g * 128 + k]);
+                                float a = o_ez_rot[g];
+                                a = __fmaf_rn(w4.x, v0, a);
+                                a = __fmaf_rn(w4.y, v1, a);
+                                a = __fmaf_rn(w4.z, v2, a);
+                                a = __fmaf_rn(w4.w, v3, a);
+                                o_ez_rot[g] = a;
+                            }
+                        }
+                    } else {
+                        while (__popc(m) >= 4) {
+                            int k0 = k_base + (__ffs((int)m) - 1); m &= (m - 1u);
+                            int k1 = k_base + (__ffs((int)m) - 1); m &= (m - 1u);
+                            int k2 = k_base + (__ffs((int)m) - 1); m &= (m - 1u);
+                            int k3 = k_base + (__ffs((int)m) - 1); m &= (m - 1u);
+                            unsigned int pk0 = __ldg(&nv_e8_lut_u32[s_tu.vc[k0 * 16 + (int)d_blk]]);
+                            unsigned int pk1 = __ldg(&nv_e8_lut_u32[s_tu.vc[k1 * 16 + (int)d_blk]]);
+                            unsigned int pk2 = __ldg(&nv_e8_lut_u32[s_tu.vc[k2 * 16 + (int)d_blk]]);
+                            unsigned int pk3 = __ldg(&nv_e8_lut_u32[s_tu.vc[k3 * 16 + (int)d_blk]]);
+                            float v0 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk0, bit_pos), neg_c0);
+                            float v1 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk1, bit_pos), neg_c0);
+                            float v2 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk2, bit_pos), neg_c0);
+                            float v3 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk3, bit_pos), neg_c0);
+                            #pragma unroll
+                            for (int g = 0; g < G; ++g) {
+                                float a = o_ez_rot[g];
+                                a = __fmaf_rn(s_tile_wv[g * 128 + k0], v0, a);
+                                a = __fmaf_rn(s_tile_wv[g * 128 + k1], v1, a);
+                                a = __fmaf_rn(s_tile_wv[g * 128 + k2], v2, a);
+                                a = __fmaf_rn(s_tile_wv[g * 128 + k3], v3, a);
+                                o_ez_rot[g] = a;
+                            }
+                        }
+                        while (m != 0u) {
+                            int k = k_base + (__ffs((int)m) - 1);
+                            m &= (m - 1u);
+                            unsigned int pk = __ldg(&nv_e8_lut_u32[s_tu.vc[k * 16 + (int)d_blk]]);
+                            float vv = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk, bit_pos), neg_c0);
+                            #pragma unroll
+                            for (int g = 0; g < G; ++g) {
+                                o_ez_rot[g] = __fmaf_rn(s_tile_wv[g * 128 + k], vv, o_ez_rot[g]);
+                            }
+                        }
+                    }
+                }
+            } else {
+                const int tile_len4 = (tile_len + 3) & ~3;
+                for (int k = 0; k < tile_len4; k += 4) {
+                    unsigned int pk0 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 0) * 16 + (int)d_blk]]);
+                    unsigned int pk1 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 1) * 16 + (int)d_blk]]);
+                    unsigned int pk2 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 2) * 16 + (int)d_blk]]);
+                    unsigned int pk3 = __ldg(&nv_e8_lut_u32[s_tu.vc[(k + 3) * 16 + (int)d_blk]]);
+                    float v0 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk0, bit_pos), neg_c0);
+                    float v1 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk1, bit_pos), neg_c0);
+                    float v2 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk2, bit_pos), neg_c0);
+                    float v3 = __fmaf_rn(0.5f, (float)ez_bfe_s4(pk3, bit_pos), neg_c0);
+                    #pragma unroll
+                    for (int g = 0; g < G; ++g) {
+                        float4 w4 = *reinterpret_cast<const float4*>(&s_tile_wv[g * 128 + k]);
+                        float a = o_ez_rot[g];
+                        a = __fmaf_rn(w4.x, v0, a);
+                        a = __fmaf_rn(w4.y, v1, a);
+                        a = __fmaf_rn(w4.z, v2, a);
+                        a = __fmaf_rn(w4.w, v3, a);
+                        o_ez_rot[g] = a;
+                    }
                 }
             }
         }
@@ -5919,7 +6091,8 @@ __global__ void NAME( \
     int sink_tokens, \
     int rec_tokens, \
     int rec_ring_mask, \
-    int num_splits \
+    int num_splits, \
+    float skip_tau \
 ) { \
     int blk_x = blockIdx.x; \
     int sp = blockIdx.y; \
@@ -5938,7 +6111,7 @@ __global__ void NAME( \
         mu_k_pre, perm_pairs, page_cos, page_sin, slot_cos_T, slot_sin_T, \
         nv_e8_lut_u32, e8q_cb, k_sink, v_sink, k_rec, v_rec, rec_slot_pos, \
         k_top_packed, k_nve8_codes, k_e8q_codes, v_nve8_codes, kv_scales_u32, \
-        o_val, m_val, l_val); \
+        skip_tau, o_val, m_val, l_val); \
     for (int g = 0; g < GVAL; ++g) { \
         int out_idx = (q_base + g) * num_splits + sp; \
         partial_o[(unsigned long long)out_idx * 128ULL + (unsigned long long)tid] = o_val[g]; \
@@ -5981,7 +6154,8 @@ __global__ void NAME( \
     int sink_tokens, \
     int rec_tokens, \
     int rec_ring_mask, \
-    int num_splits \
+    int num_splits, \
+    float skip_tau \
 ) { \
     int blk_x = blockIdx.x; \
     int sp = blockIdx.y; \
@@ -6006,7 +6180,7 @@ __global__ void NAME( \
         mu_k_pre, perm_pairs, page_cos, page_sin, slot_cos_T, slot_sin_T, \
         nv_e8_lut_u32, e8q_cb, k_sink, v_sink, k_rec, v_rec, rec_slot_pos, \
         k_top_packed, k_nve8_codes, k_e8q_codes, v_nve8_codes, kv_scales_u32, \
-        o_val, m_val, l_val); \
+        skip_tau, o_val, m_val, l_val); \
     for (int g = 0; g < GVAL; ++g) { \
         int out_idx = (tok * num_q_heads + q_base + g) * num_splits + sp; \
         partial_o[(unsigned long long)out_idx * 128ULL + (unsigned long long)tid] = o_val[g]; \
@@ -6068,7 +6242,7 @@ __global__ void NAME( \
         mu_k_pre, perm_pairs, page_cos, page_sin, slot_cos_T, slot_sin_T, \
         nv_e8_lut_u32, e8q_cb, k_sink, v_sink, k_rec, v_rec, rec_slot_pos, \
         k_top_packed, k_nve8_codes, k_e8q_codes, v_nve8_codes, kv_scales_u32, \
-        o_val, m_val, l_val); \
+        0.0f, o_val, m_val, l_val); \
     for (int g = 0; g < GVAL; ++g) { \
         attn_out[(unsigned long long)tok * (unsigned long long)q_dim + (unsigned long long)((q_base + g) * 128 + tid)] = \
             (l_val[g] > 0.0f) ? (o_val[g] / l_val[g]) : 0.0f; \

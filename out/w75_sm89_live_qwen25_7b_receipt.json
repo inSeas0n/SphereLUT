@@ -1,0 +1,193 @@
+{
+  "schema_version": "w75.sm89_4xilp_live_bench.v1",
+  "model": "Qwen2.5-7B-Instruct 5x K(4) + 8x EZ-KV",
+  "niah_30k": [
+    {
+      "tau": 0.0,
+      "decode_ms": 768.38,
+      "decode_tok_s": 83.29,
+      "niah_hit": true,
+      "greedy_mm": 0,
+      "n_gen": 64
+    },
+    {
+      "tau": 14.0,
+      "decode_ms": 789.24,
+      "decode_tok_s": 81.09,
+      "niah_hit": true,
+      "greedy_mm": 0,
+      "n_gen": 64
+    },
+    {
+      "tau": 12.0,
+      "decode_ms": 766.74,
+      "decode_tok_s": 83.47,
+      "niah_hit": true,
+      "greedy_mm": 0,
+      "n_gen": 64
+    },
+    {
+      "tau": 10.0,
+      "decode_ms": 763.57,
+      "decode_tok_s": 83.82,
+      "niah_hit": true,
+      "greedy_mm": 38,
+      "n_gen": 64
+    },
+    {
+      "tau": 8.0,
+      "decode_ms": 864.75,
+      "decode_tok_s": 74.01,
+      "niah_hit": true,
+      "greedy_mm": 38,
+      "n_gen": 64
+    }
+  ],
+  "bench_3r": [
+    {
+      "tau": 0.0,
+      "tg_s0": {
+        "tokens": 128,
+        "median_tok_s": 116.2899,
+        "mean_tok_s": 116.5115,
+        "std_tok_s": 0.9481,
+        "median_ms": 1100.6977
+      },
+      "tg_by_context": {
+        "4096": {
+          "context": 4096,
+          "tokens": 128,
+          "median_tok_s": 104.8803,
+          "mean_tok_s": 104.9774,
+          "std_tok_s": 0.2312,
+          "median_ms": 1220.439
+        },
+        "16384": {
+          "context": 16384,
+          "tokens": 128,
+          "median_tok_s": 90.4461,
+          "mean_tok_s": 90.0896,
+          "std_tok_s": 0.6217,
+          "median_ms": 1415.2078
+        },
+        "32768": {
+          "context": 32768,
+          "tokens": 128,
+          "median_tok_s": 76.3742,
+          "mean_tok_s": 76.3816,
+          "std_tok_s": 0.3015,
+          "median_ms": 1675.9595
+        }
+      }
+    },
+    {
+      "tau": 12.0,
+      "tg_s0": {
+        "tokens": 128,
+        "median_tok_s": 118.4356,
+        "mean_tok_s": 118.0068,
+        "std_tok_s": 0.9494,
+        "median_ms": 1080.7557
+      },
+      "tg_by_context": {
+        "4096": {
+          "context": 4096,
+          "tokens": 128,
+          "median_tok_s": 103.7796,
+          "mean_tok_s": 102.7383,
+          "std_tok_s": 3.3611,
+          "median_ms": 1233.383
+        },
+        "16384": {
+          "context": 16384,
+          "tokens": 128,
+          "median_tok_s": 93.0357,
+          "mean_tok_s": 91.3167,
+          "std_tok_s": 2.9996,
+          "median_ms": 1375.8158
+        },
+        "32768": {
+          "context": 32768,
+          "tokens": 128,
+          "median_tok_s": 79.1266,
+          "mean_tok_s": 78.4572,
+          "std_tok_s": 1.4223,
+          "median_ms": 1617.6615
+        }
+      }
+    },
+    {
+      "tau": 10.0,
+      "tg_s0": {
+        "tokens": 128,
+        "median_tok_s": 116.2486,
+        "mean_tok_s": 116.7145,
+        "std_tok_s": 1.183,
+        "median_ms": 1101.0884
+      },
+      "tg_by_context": {
+        "4096": {
+          "context": 4096,
+          "tokens": 128,
+          "median_tok_s": 104.1979,
+          "mean_tok_s": 104.0707,
+          "std_tok_s": 1.9965,
+          "median_ms": 1228.4322
+        },
+        "16384": {
+          "context": 16384,
+          "tokens": 128,
+          "median_tok_s": 91.6069,
+          "mean_tok_s": 91.4336,
+          "std_tok_s": 0.6615,
+          "median_ms": 1397.2741
+        },
+        "32768": {
+          "context": 32768,
+          "tokens": 128,
+          "median_tok_s": 80.1268,
+          "mean_tok_s": 80.2926,
+          "std_tok_s": 0.3974,
+          "median_ms": 1597.4681
+        }
+      }
+    },
+    {
+      "tau": 8.0,
+      "tg_s0": {
+        "tokens": 128,
+        "median_tok_s": 115.6558,
+        "mean_tok_s": 114.6006,
+        "std_tok_s": 2.918,
+        "median_ms": 1106.7318
+      },
+      "tg_by_context": {
+        "4096": {
+          "context": 4096,
+          "tokens": 128,
+          "median_tok_s": 104.575,
+          "mean_tok_s": 103.9942,
+          "std_tok_s": 1.0562,
+          "median_ms": 1224.0018
+        },
+        "16384": {
+          "context": 16384,
+          "tokens": 128,
+          "median_tok_s": 92.4153,
+          "mean_tok_s": 91.1476,
+          "std_tok_s": 2.4257,
+          "median_ms": 1385.0515
+        },
+        "32768": {
+          "context": 32768,
+          "tokens": 128,
+          "median_tok_s": 79.1861,
+          "mean_tok_s": 79.3916,
+          "std_tok_s": 0.4772,
+          "median_ms": 1616.4443
+        }
+      }
+    }
+  ],
+  "bench_note": "seed_kv_for_bench replicates 32-token slice (synthetic KV density); niah_30k uses full non-repeating HANDBOOK.md prefill."
+}
