@@ -4,7 +4,6 @@
   "paranoid": true,
   "palomar_ready": true,
   "kernel67": true,
-  "check_git_hygiene": true,
   "check_ux": true,
   "kernels_passed": [
     "con-leche",
@@ -32,20 +31,18 @@
       "doi_synced": true,
       "sha256_policy": "full",
       "sha256_verified": true,
-      "sha256_count": 461,
-      "git_hygiene_checked": true,
-      "git_hygiene_clean": true,
+      "sha256_count": 471,
       "ux_checked": true,
       "ux_clean": true,
-      "readme_bytes": 10630,
+      "readme_bytes": 10866,
       "readme_badges": 6,
-      "llms_txt_bytes": 2379,
+      "llms_txt_bytes": 2415,
       "lean_lexical_clean": true,
-      "lean_total_files": 26,
-      "lean_pos_files": 9,
-      "lean_neg_files": 17,
-      "lean_pos_theorems": 122,
-      "comparator_hash": "0ef7d885381c584c88ff86a58b30bed7bd4ca7d8071731b571ef3938db121e3d",
+      "lean_total_files": 31,
+      "lean_pos_files": 10,
+      "lean_neg_files": 21,
+      "lean_pos_theorems": 146,
+      "comparator_hash": "20132ba995ad2974af5e044667abf8e36f671819a60e47b1616c25a3ef8ac305",
       "kernels_passed": [
         "con-leche",
         "con-ron",
@@ -59,11 +56,11 @@
         "lean4lean:incompatible_olean_header_v4.36.0"
       ],
       "paranoid_checked_files": 1,
-      "paranoid_theorems_checked": 52,
+      "paranoid_theorems_checked": 60,
       "palomar_ready": true,
       "kernel6_trusted_closure": {
         "status": "PASS_TRUSTED_CLOSURE",
-        "checked_targets": 52,
+        "checked_targets": 60,
         "smuggled_count": 0,
         "zero_writes": true
       },
@@ -73,9 +70,9 @@
         "advisor_non_interference": true,
         "phase1_pre_import_passed": true,
         "phase2_compiled_scanned": true,
-        "modules_scanned": 9,
-        "decls_scanned": 539,
-        "theorems_scanned": 206
+        "modules_scanned": 10,
+        "decls_scanned": 578,
+        "theorems_scanned": 230
       },
       "palomar_7kernel_passed": true,
       "trust_profile": {
@@ -85,7 +82,7 @@
       },
       "tex_files": 1,
       "tex_thm_envs": 0,
-      "version": "2.4.0",
+      "version": "2.5.0",
       "version_doi": "10.5281/zenodo.25168960",
       "violations": []
     }

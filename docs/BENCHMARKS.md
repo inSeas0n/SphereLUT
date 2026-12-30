@@ -1,6 +1,30 @@
-# SphereLUT & SpecGrammarLUT (`v2.3.0`) Benchmarks, Ablations & Trade-Offs
+# SphereLUT & SpecGrammarLUT (`v2.5.0`) Benchmarks, Ablations & Trade-Offs
 
-Companion benchmark reference to [`../README.md`](../README.md). Release-specific deep dives live in [`v2.3.0_release_notes.md`](v2.3.0_release_notes.md), [`v2.2.0_release_notes.md`](v2.2.0_release_notes.md), [`v2.1.0_release_notes.md`](v2.1.0_release_notes.md), [`v2.0.0_release_notes.md`](v2.0.0_release_notes.md), and [`v1.1.0_release_notes.md`](v1.1.0_release_notes.md); raw JSON logs live in [`../results/v2_3/`](../results/v2_3/), [`../results/v2_2/`](../results/v2_2/), [`../results/v2_1/`](../results/v2_1/), [`../results/v2/`](../results/v2/), and [`../results/stage5/runtime/`](../results/stage5/runtime/).
+Companion benchmark reference to [`../README.md`](../README.md). Release-specific deep dives live in [`v2.5.0_release_notes.md`](v2.5.0_release_notes.md), [`v2.3.0_release_notes.md`](v2.3.0_release_notes.md), [`v2.2.0_release_notes.md`](v2.2.0_release_notes.md), [`v2.1.0_release_notes.md`](v2.1.0_release_notes.md), [`v2.0.0_release_notes.md`](v2.0.0_release_notes.md), and [`v1.1.0_release_notes.md`](v1.1.0_release_notes.md); raw JSON logs live in [`../out/`](../out/), [`../results/v2_4/`](../results/v2_4/), [`../results/v2_3/`](../results/v2_3/), [`../results/v2_2/`](../results/v2_2/), [`../results/v2_1/`](../results/v2_1/), [`../results/v2/`](../results/v2/), and [`../results/stage5/runtime/`](../results/stage5/runtime/).
+
+## SphereLUT v2.5.0 (`--kv-skip-tau`: Certified Split-K 4×-ILP Sparse-Value `sm_89` EZ-KV Decode & Honest Kills)
+
+Full machine-readable telemetry lives in [`../out/w75_sm89_pageskip_stage0_receipt.json`](../out/w75_sm89_pageskip_stage0_receipt.json) (CPU Stage-0 falsification on real `Qwen3-1.7B` & `Qwen2.5-3B` weights, `0` soundness violations, `4/4` mutant kills) and [`../out/w75_sm89_live_qwen25_7b_receipt.json`](../out/w75_sm89_live_qwen25_7b_receipt.json) (live RTX 4070 Ti SUPER `Qwen2.5-7B-Instruct 5x K(4) + 8x EZ-KV` 30K non-repeating `HANDBOOK.md` NIAH + 3-repeat context sweep).
+
+### 1. Stage-0 CPU Falsification & Honest Kills (`Qwen3-1.7B` & `Qwen2.5-3B`, `Z1 = 2,048`)
+
+| Mechanism | `Qwen3-1.7B` (`τ=12 / 14`) | `Qwen2.5-3B` (`τ=12 / 14`) | Verdict |
+| :--- | :--- | :--- | :--- |
+| **`M1` Value-Read Gating (`0 B` meta)** | `26.5% / 11.6%` tok (`cos >= 0.999990`, `0` viol) | `20.2% / 14.3%` tok (`cos >= 0.999999`, `0` viol) | **SHIPPED (`--kv-skip-tau`, 4×-ILP, `0 B` spills)** |
+| `M2-ZeroByte` K1-Only Exit | `0.00%` warp (`0.21% / 0.08%` tok) | `0.00%` warp (`0.00%` tok) | **HONEST KILL** (`B_K2 = 28.68` too wide) |
+| `M2-PageBall` Cauchy-Schwarz Envelope | `0.00%` page skip | `0.00%` page skip | **HONEST KILL** (Page-16 `R_p` span too wide) |
+
+### 2. Live `Qwen2.5-7B-Instruct` (`5x K(4)` + `8x EZ-KV`) `30K` Non-Repeating NIAH & `B=1` Amdahl Boundary
+
+| `--kv-skip-tau` | `30K` Non-Repeating NIAH Decode | NIAH Hit | Greedy MM (`64` tok) | `32K` Bench `3r` Median | Notes & Honest Amdahl Boundary |
+| :--- | ---: | :---: | :---: | ---: | :--- |
+| `0.0` (dense default) | `83.29 tok/s` (`768.4 ms`) | `PASS` | `0 / 64` | `76.37 tok/s` | Baseline (`0%` overhead when disabled) |
+| `14.0` | `81.09 tok/s` (`789.2 ms`) | `PASS` | **`0 / 64`** | — | Exact greedy match |
+| **`12.0` (recommended)** | **`83.47 tok/s` (`766.7 ms`)** | **`PASS`** | **`0 / 64`** | **`79.13 tok/s` (`+3.6%`)** | **Exact greedy match; `B=1` 7B is weight-bound** |
+| `10.0` | `83.82 tok/s` (`763.6 ms`) | `PASS` | `38 / 64` | `80.13 tok/s` (`+4.9%`) | Aggressive tail cutoff alters phrasing |
+| `8.0` | `74.01 tok/s` (`864.8 ms`) | `PASS` | `38 / 64` | `79.19 tok/s` | Over-aggressive; non-monotonic latency |
+
+- **Honest `B = 1` Amdahl Regime Boundary:** On `B = 1` `Qwen2.5-7B`, K(4) weight reads dominate decode wall time, capping end-to-end token-rate gain at `+3.6%..+4.9%` at `32K` (`79.1–80.1` vs `76.4 tok/s`). In multi-batch KV-bandwidth-bound serving (`B = 8..32`), the companion `ez-lattice v2.3.0` kernel achieves **`1.83×–2.41×`** Cold-L2 speedup with `0.0%` dense fallback penalty.
 
 ## SphereLUT v2.3.0 (`EZ-Lattice KV`: Exact `64.0 B = 8.000×` Dual-Model Silicon Scorecard)
 

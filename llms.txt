@@ -1,4 +1,4 @@
-# SphereLUT (v2.4.0) — Machine Discovery Card (llms.txt)
+# SphereLUT (v2.5.0) — Machine Discovery Card (llms.txt)
 # Author: Jordan D. Endres (ORCID: https://orcid.org/0009-0007-1081-324X) | Hub: https://github.com/inSeas0n
 # Repo: https://github.com/inSeas0n/SphereLUT | Showcase: https://jordanendres.com/spherelut
 # Concept DOI: https://doi.org/10.5281/zenodo.25168960 | v2.2.0 DOI: https://doi.org/10.5281/zenodo.25451108
@@ -7,17 +7,17 @@
 # Disclaimer: Independent research by Jordan D. Endres; not affiliated with Google LLC, Google DeepMind, Alphabet Inc., or Springer Nature.
 
 ## Summary
-- Pitch: Zero-mul K(4) lattice-native LLM runtime with BQ=16 EZ-Lattice FlashPrefill (2.05x-2.19x), KeyWi+ZipBack+LITHE AVX-512 KV-cert, and 52 Lean 4.36.0 proofs
-- Verified Headline: BQ=16 FlashPrefill 2.05x-2.19x (68 0-spill sm_89 kernels) · KeyWi+ZipBack+LITHE (52.6% B saved, 0/71,680 viol, 104x CRC32) · 14B 128K in 8.07 GiB · 52 Lean + 17 Neg
-- External Status: C++20 sm_89 (0 B spills) + AVX-512 PCLMUL/GQA · 8x EZ-Lattice KV · Qwen3-14B+0.6B & Qwen2.5-7B-Inst · 52 Lean 4.36.0 Thms (122 pos) + 17 Neg (8-Kernel Palomar)
+- Pitch: Zero-mul K(4) LLM runtime: BQ=16 EZ-KV FlashPrefill (2.05-2.19x), 4x-ILP --kv-skip-tau, KeyWi+ZipBack+LITHE AVX-512, 60 Lean 4.36.0
+- Verified Headline: BQ=16 FlashPrefill 2.05-2.19x · --kv-skip-tau 4x-ILP (0% pen., 0/64 30K NIAH mm) · KeyWi+ZipBack (52.6% B, 104x CRC32) · 14B 128K in 8.07 GiB · 60 Lean + 21 Neg
+- External Status: C++20 sm_89 (0 spills) + AVX-512 PCLMUL/GQA · 8x EZ-KV + T10 skip · Qwen3-14B+0.6B & Qwen2.5-7B · 60 Lean 4.36 (146 pos) + 21 Neg (8/8 Palomar)
 
 ## Commands
 - Verify: `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --config Release -j && pytest tests/ -q`
 - Lean 4.36.0: `cd lean && lake build && lake env lean -D warningAsError=true -D warn.sorry=true Challenge.lean`
 
 ## Key Paths
-- `runtime/`, `lean/` (`KeyWiCertProof.lean`, `ZipBackLitheProof.lean`), `formalization.yaml`, `comparator.json`, `docs/BENCHMARKS.md`
-- `results/v2_4/v240_tiled_prefill_ab.json`, `out/w74_pclmul_gqa_perf_receipt.json`, `results/v2_3/`, `results/v2_2/`
+- `runtime/`, `lean/` (`KeyWiCertProof.lean`, `ZipBackLitheProof.lean`, `CertifiedPageSkipProof.lean`), `formalization.yaml`, `comparator.json`, `docs/BENCHMARKS.md`
+- `results/v2_4/`, `out/w74_pclmul_gqa_perf_receipt.json`, `out/w75_sm89_pageskip_stage0_receipt.json`, `out/w75_sm89_live_qwen25_7b_receipt.json`, `results/v2_3/`
 - `hf_qwen3/SHA256SUMS.txt`, `hf_instruct/SHA256SUMS.txt`, `hf/SHA256SUMS.txt`, `paper/main.tex`, `SHA256SUMS.txt`
 - Preprint: https://jordanendres.com/papers/spherelut.pdf
 - HF Checkpoints: https://huggingface.co/jdendres93/SphereLUT-Qwen3 · https://huggingface.co/jdendres93/SphereLUT-Qwen2.5-Instruct

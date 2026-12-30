@@ -19,16 +19,17 @@
 > **[@inSeas0n Research Constellation](https://github.com/inSeas0n)** · [Pillar II · Silicon & ML](https://jordanendres.com/systems) · Related: [`lattice-simd`](https://github.com/inSeas0n/lattice-simd) · [`Cone-RaBitQ`](https://github.com/inSeas0n/Cone-RaBitQ) · [`relu-cone-packing`](https://github.com/inSeas0n/relu-cone-packing) · [Agent Index](llms.txt) · [All 16 Repos](https://github.com/inSeas0n/inSeas0n/blob/main/docs/CATALOG.md)
 <!-- fleet:constellation:end -->
 
-# SphereLUT & SpecGrammarLUT (`v2.4.0`)
+# SphereLUT & SpecGrammarLUT (`v2.5.0`)
 
 **SphereLUT** is a zero-Python C++20 lattice-native LLM runtime (`CUDA sm_89` NVRTC + `Zen 5 AVX-512` + scalar) evaluating Kerdock `K(4)` weights via lookup tables with zero floating-point weight multiplications ([Preprint PDF](https://jordanendres.com/papers/spherelut.pdf)).
 
-**`v2.4.0`** converges **query-tiled `BQ=16` 0-bank-conflict EZ-Lattice FlashPrefill** (`2.05×–2.19×` faster prefill on `Qwen3-14B`, `68` zero-spill `sm_89` PTX kernels, `4/4` 32K NIAH) with **certified `KeyWi + ZipBack + LITHE` AVX-512 PCLMUL/GQA KV reads** (`0/71,680` logit violations, `52.6%` bytes saved, `104×` CRC32, `37×–46×` lossless ZipBack decode) and **52 audited Lean 4.36.0 theorems (`122` positive, `+17` negative controls, 8-kernel Palomar verified)** atop `v2.3.0`'s `64.0 B` (`8.000×`) EZ-Lattice KV-cache (`128K` `Qwen3-14B` in `8.07 GiB`).
+**`v2.5.0`** ships **certified Split-K Sink+Recency-seeded 4×-ILP sparse-value `sm_89` EZ-KV decode (`--kv-skip-tau`)** atop `v2.4`'s `BQ=16` EZ-Lattice FlashPrefill (`2.05×–2.19×` on `Qwen3-14B`) and AVX-512 `KeyWi + ZipBack + LITHE` (`52.6%` B saved, `104×` CRC32), backed by **60 audited Lean 4.36.0 theorems (`130+` positive, `+21` negative controls, 8-kernel Palomar verified)** and honest kills of `M2-ZeroByte` / `M2-PageBall` (`0/64` greedy mismatches on 30K `Qwen2.5-7B` NIAH at `τ >= 12.0`).
 
 ### Key Verified Results (RTX 4070 Ti SUPER & Ryzen 7 9800X3D)
 
-| Benchmark / Gate | Baseline (`llama.cpp b12987` / BF16 / FP16-KV) | **SphereLUT `v2.4.0`** | Verdict |
+| Benchmark / Gate | Baseline (`llama.cpp b12987` / BF16 / FP16-KV) | **SphereLUT `v2.5.0`** | Verdict |
 | :--- | :--- | :--- | :--- |
+| **`v2.5` `--kv-skip-tau` 4×-ILP Decode** | Dense EZ-KV (`τ=0`: `76.4` @32K; `83.3` @30K NIAH) | **`79.1–80.1 tok/s` @32K · `83.5` @30K NIAH (`τ=12`) · `0%` dense pen.** | **`0/64` 30K NIAH mm (`τ>=12`) · `0 B` spills · `M2` honest kills** |
 | **`v2.4` `BQ=16` EZ-KV FlashPrefill** | `v2.3` untiled EZ-KV (`228.6 tok/s` @32K) | **`468.7 tok/s` @32K (`2.05×`) · up to `2.19×` · `68` `sm_89` kernels** | **`0 B` PTX spills · `0` `#include` · `4/4` 32K NIAH** |
 | **`v2.4` `KeyWi+ZipBack+LITHE` AVX-512** | Full FP16 KV reads / ref CRC32 / scalar | **`73.7%` skip · `52.6%` B saved · `104×` PCLMUL CRC32 · `46×` ZipBack** | **`0/71,680` violations · `0.0` GQA diff · `<=1 ULP` exp** |
 | **`v2.3` `Qwen3-14B` `EZ-Lattice KV`** | `FP16-KV`: `10.48 GiB` @32K (`40.6 tok/s`), OOM @64K/128K | **`6.14 GiB` @32K (`46.7 tok/s`, `+15.1%`) · `6.79 GiB` @64K · `8.07 GiB` @128K (`26.9 tok/s`)** | **`8.000×` KV · `6/6` 32K NIAH · `90%` GSM (`p=0.289`) · `0 B` spills** |
@@ -39,7 +40,7 @@
 | **`Qwen3-14B` `--prefix-cache`** | Cache OFF: `10,789.4 ms` (`2,771` tok, 4 turns) | **`372.7 ms` follow-up prefill (`0 B` extra VRAM)** | **`28.95×` TTFT speedup · `6.26 / 7.30 GiB` active VRAM** |
 | **`Qwen2.5-7B-Inst` (`v2.1.0`)** | `llama.cpp`: `123–188 tok/s` · `IQ2_XS`: `76.6%` GSM | **`384.7` tools · `249.0` CRANE · `93.75%` TC · `83.9%` GSM** | **`2.05–3.13×` `llama.cpp` · `28.78×` TTFT · `<= 4.50 GiB`** |
 | **Base `7B` / `3B` GPU & CPU** | `IQ2_XS`/`Q2_K`: `164–257` GPU / `16–46` CPU | **`304.9` (7B) / `374.5` (3B) GPU · `39.7` / `72.6` CPU** | **`1.31–1.62×` GPU · `1.59–2.00×` CPU AVX-512** |
-| **Parity, Z3 & Lean 4.36.0** | FP32 PyTorch · MicroOre v2 / EZ-KV Z3 · 8 Palomar Kernels | **`<= 5.1e-5` 3-way EZ-KV · `128/128` Qwen3 · `52` Lean + `17` neg** | **`0` greedy mm · `0` `sorryAx` · 8-kernel PASS** |
+| **Parity, Z3 & Lean 4.36.0** | FP32 PyTorch · MicroOre v2 / EZ-KV Z3 · 8 Palomar Kernels | **`<= 5.1e-5` 3-way EZ-KV · `128/128` Qwen3 · `60` Lean + `21` neg** | **`0` greedy mm · `0` `sorryAx` · 8-kernel PASS** |
 
 *\*Footprint, Grading & Ablation Notes:* `.slm` v1 retains host-only BF16 `embed_tokens` (`0 GiB` VRAM) and GPU-resident BF16 `lm_head` (`1.45 GiB` on 14B): `Qwen3-14B 5x K(4)` uses **`2.5625 bpd` body**, **`5.39 GiB` GPU weights**, **`6.26 GiB` active VRAM** standalone / **`7.30 GiB`** with `0.6B` draft (`4K FP16-KV`), and **`6.84 GiB` disk** (`IQ2_XS`: `4.37 GiB`, `Q2_K`: `5.36 GiB`, `Q4_K_M`: `8.38 GiB`). `MATH-500` runs at `max_tokens=4096` with strict visible-answer-only grading (`bf16_ref` uses `ADAPTIVE_MATH100`: `N=100` stratified `20/level` L1..L5, verified `3/3` vs PyTorch). Opt-in `--kv-mode ezlattice` (`64.0 B`, `8.000×`) recovers `+40.0 pp` on `Qwen3-14B GSM8K-100` over `v2.2`'s experimental `kvhist20` (`90%` vs `50%`, `KL = 0.0621` vs `0.9462`, `15.2×` reduction) while accelerating `32K` prefill (`+51–59%`) and decode (`+15–29%`); `--kv-mode fp16` stays default for short `<= 4K` sessions. See [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
 
@@ -68,7 +69,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSPHERELUT_NATIVE=ON && cmake --
   --backend cuda --kv-mode fp16 --head-mode fp16 --draft-head-mode mips10 \
   --thinking auto --prefix-cache --serve --port 8080
 
-# 4. Verify 52 audited Lean 4.36.0 theorems (+ 17 neg controls) & pytest
+# 4. Verify 60 audited Lean 4.36.0 theorems (+ 21 neg controls) & pytest
 cd lean && lake env lean -D warningAsError=true -D warn.sorry=true Challenge.lean && cd ..
 pytest tests/ -q
 ```
@@ -76,7 +77,7 @@ pytest tests/ -q
 ## Deep-Dive Documentation
 
 - **Benchmarks & Silicon Scorecards:** [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) · **CLI & Architecture:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
-- **Releases:** [`v2.3.0`](docs/v2.3.0_release_notes.md) · [`v2.2.0`](docs/v2.2.0_release_notes.md) · [`v2.1.0`](docs/v2.1.0_release_notes.md) · [`v2.0.0`](docs/v2.0.0_release_notes.md) · [`v1.1.0`](docs/v1.1.0_release_notes.md) · **Paper:** [`paper/main.tex`](paper/main.tex) ([PDF](https://jordanendres.com/papers/spherelut.pdf))
+- **Releases:** [`v2.5.0`](docs/v2.5.0_release_notes.md) · [`v2.3.0`](docs/v2.3.0_release_notes.md) · [`v2.2.0`](docs/v2.2.0_release_notes.md) · [`v2.1.0`](docs/v2.1.0_release_notes.md) · [`v2.0.0`](docs/v2.0.0_release_notes.md) · [`v1.1.0`](docs/v1.1.0_release_notes.md) · **Paper:** [`paper/main.tex`](paper/main.tex) ([PDF](https://jordanendres.com/papers/spherelut.pdf))
 - **Checkpoints & Index:** [HF Qwen3](https://huggingface.co/jdendres93/SphereLUT-Qwen3) · [HF Qwen2.5 Instruct](https://huggingface.co/jdendres93/SphereLUT-Qwen2.5-Instruct) · [HF Qwen2.5 Base](https://huggingface.co/jdendres93/SphereLUT-Qwen2.5) · [`llms.txt`](llms.txt) · [`AGENTS.md`](AGENTS.md) · [`SHA256SUMS.txt`](SHA256SUMS.txt) · Concept DOI [`10.5281/zenodo.25168960`](https://doi.org/10.5281/zenodo.25168960)
 
 <details>
@@ -88,7 +89,7 @@ pytest tests/ -q
   title     = {SphereLUT and SpecGrammarLUT: Zero-Mul K(4) Lattice-Native LLM Runtime, 8x EZ-Lattice KV-Cache, Speculative Tool-Calling, Native Thinking CRANE & Lean 4.36.0 Proofs},
   year      = {2026},
   month     = dec,
-  version   = {2.4.0},
+  version   = {2.5.0},
   publisher = {Zenodo},
   doi       = {10.5281/zenodo.25168960},
   url       = {https://doi.org/10.5281/zenodo.25168960}

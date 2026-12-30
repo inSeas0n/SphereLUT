@@ -54,7 +54,15 @@
     "ZipBackLithe.lithe_hadamard_ortho_exact",
     "ZipBackLithe.lithe_twin_sign_ortho_exact",
     "ZipBackLithe.fused_keywi_zipback_soundness_gate",
-    "ZipBackLithe.zipback_lithe_concrete_non_vacuity_witness"
+    "ZipBackLithe.zipback_lithe_concrete_non_vacuity_witness",
+    "CertifiedPageSkip.splitk_seed_monotonicity",
+    "CertifiedPageSkip.omitted_mass_cardinality_bound",
+    "CertifiedPageSkip.omitted_mass_and_output_perturbation_exact",
+    "CertifiedPageSkip.gqa_union_page_skip_sound",
+    "CertifiedPageSkip.warp_partition_skip_sound",
+    "CertifiedPageSkip.cauchy_schwarz_sq_int",
+    "CertifiedPageSkip.page_envelope_cs_sq_sound",
+    "CertifiedPageSkip.pageskip_concrete_non_vacuity_witness"
   ],
   "permitted_axioms": [
     "propext",
@@ -65,16 +73,17 @@
   "lake_dir": "lean",
   "lean_toolchain": "leanprover/lean4:v4.36.0",
   "challenge_file": "lean/Challenge.lean",
-  "comparator_hash": "0ef7d885381c584c88ff86a58b30bed7bd4ca7d8071731b571ef3938db121e3d",
+  "comparator_hash": "20132ba995ad2974af5e044667abf8e36f671819a60e47b1616c25a3ef8ac305",
   "file_sha256": {
-    "lean/Challenge.lean": "1a7c24962e10c03a04eb976e07f66f928e81c65cbdeb97d24f7ad607b512af4a",
-    "lean/SphereLUT.lean": "1192ef2811acccbd35ea8951391ab949b51abe57af54dc6cbfa2011eb64a906c",
+    "lean/Challenge.lean": "34b245770ddcd74ec5e79d2787df2d92f7c77f24970a07d17e884cffc144a5f2",
+    "lean/SphereLUT.lean": "58d0c428bcbedb1014f7610c45959d8e8ccd2d026346c1b793e366ea39e6107a",
     "lean/lean-toolchain": "582a63f8f9c5128067b688778c1051cf1464c3ca9d57b9325025c051c29b774a",
-    "lean/lakefile.toml": "728fd0bbeeaa5532706947fe9d0ce30e98b0dc39987786cde77db43c20d3f4f2",
+    "lean/lakefile.toml": "b43d503389e8624ff2e0296a75de7c525e82f7374b5e5b162acb0c57a3fb1dd5",
     "lean/lake-manifest.json": "752d51af38f5dc182b86aa9a86ce2410f3b21b984f55c2585928de28ea6c3321",
     "lean/EzKvFusionProof.lean": "9661be2f259bd4b33e99c12d2abeac1d81e3b509ab8a7881aef3e02be0413818",
     "lean/KeyWiCertProof.lean": "218a6fdd57b37f36aeff46d8f126b4534c917d521f60dc210826bfb91d22a201",
-    "lean/ZipBackLitheProof.lean": "829599f6e4a680c906bf9d432500a27fd0e22f67e00c0f06687a354622079c33"
+    "lean/ZipBackLitheProof.lean": "829599f6e4a680c906bf9d432500a27fd0e22f67e00c0f06687a354622079c33",
+    "lean/CertifiedPageSkipProof.lean": "b71eff5cfa794b2f6c4d1bd430a35f59f9d8432b9e2be5363f9bf615a84fb1a6"
   },
   "paranoid_kernel_receipt": {
     "lean_check_level": "KERNEL_PARANOID",
@@ -88,8 +97,8 @@
     "kernels_skipped": [
       "lean4lean:incompatible_olean_header_v4.36.0"
     ],
-    "paranoid_theorems_checked": 52,
-    "note": "100% Pure-Init Lean 4.36.0 (0 Mathlib, 0 sorryAx, 0 native_decide); full NDJSON export of all 52 Challenge.lean theorems (incl. T7 EzKvFusionProof, T8 KeyWiCertProof, and T9 ZipBackLitheProof) replays cleanly across leanchecker-paranoid, nanoda_bin, con-leche, and con-ron (and 8/8 via palomar-verify v1.2.0).",
+    "paranoid_theorems_checked": 60,
+    "note": "100% Pure-Init Lean 4.36.0 (0 Mathlib, 0 sorryAx, 0 native_decide); full NDJSON export of all 60 Challenge.lean theorems (incl. T7 EzKvFusionProof, T8 KeyWiCertProof, T9 ZipBackLitheProof, and T10 CertifiedPageSkipProof) replays cleanly across leanchecker-paranoid, nanoda_bin, con-leche, and con-ron (and 8/8 via palomar-verify v1.2.0).",
     "verify_command": "agy-verify publish-audit --repo SphereLUT --paranoid --palomar-ready --qed-leaf --pretty"
   }
 }
