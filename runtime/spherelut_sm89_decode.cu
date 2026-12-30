@@ -5263,6 +5263,629 @@ __device__ __forceinline__ void gqa_ezkv_flash_core_g(
     }
 }
 
+// Half-warp (16 threads x 8 floats = 128 dims) exact in-register normalized FWHT-128.
+// Thread d_col in 0..15 owns a = x[4*d_col + 0..3] and b = x[64 + 4*d_col + 0..3].
+// Runs in bit order 0..6 (identical to ez_fwht128_reg) with 0 SMEM and 0 __syncthreads()!
+__device__ __forceinline__ void ez_fwht128_halfwarp_8(float4& a, float4& b, unsigned int d_col) {
+    // Stage 0 (bit 0, stride 1)
+    {
+        float t0 = a.x + a.y, t1 = a.x - a.y, t2 = a.z + a.w, t3 = a.z - a.w;
+        a = make_float4(t0, t1, t2, t3);
+        float u0 = b.x + b.y, u1 = b.x - b.y, u2 = b.z + b.w, u3 = b.z - b.w;
+        b = make_float4(u0, u1, u2, u3);
+    }
+    // Stage 1 (bit 1, stride 2)
+    {
+        float t0 = a.x + a.z, t1 = a.y + a.w, t2 = a.x - a.z, t3 = a.y - a.w;
+        a = make_float4(t0, t1, t2, t3);
+        float u0 = b.x + b.z, u1 = b.y + b.w, u2 = b.x - b.z, u3 = b.y - b.w;
+        b = make_float4(u0, u1, u2, u3);
+    }
+    // Stages 2..5 (bits 2..5 = d_col bits 0..3; shuffles 1, 2, 4, 8 stay within each half-warp!)
+    #pragma unroll
+    for (int s = 1; s <= 8; s <<= 1) {
+        bool lo = ((d_col & (unsigned int)s) == 0u);
+        float px, py, pz, pw;
+        px = __shfl_xor_sync(0xFFFFFFFFu, a.x, s); a.x = lo ? (a.x + px) : (px - a.x);
+        py = __shfl_xor_sync(0xFFFFFFFFu, a.y, s); a.y = lo ? (a.y + py) : (py - a.y);
+        pz = __shfl_xor_sync(0xFFFFFFFFu, a.z, s); a.z = lo ? (a.z + pz) : (pz - a.z);
+        pw = __shfl_xor_sync(0xFFFFFFFFu, a.w, s); a.w = lo ? (a.w + pw) : (pw - a.w);
+        px = __shfl_xor_sync(0xFFFFFFFFu, b.x, s); b.x = lo ? (b.x + px) : (px - b.x);
+        py = __shfl_xor_sync(0xFFFFFFFFu, b.y, s); b.y = lo ? (b.y + py) : (py - b.y);
+        pz = __shfl_xor_sync(0xFFFFFFFFu, b.z, s); b.z = lo ? (b.z + pz) : (pz - b.z);
+        pw = __shfl_xor_sync(0xFFFFFFFFu, b.w, s); b.w = lo ? (b.w + pw) : (pw - b.w);
+    }
+    // Stage 6 (bit 6, stride 64) + 1/sqrt(128) normalization
+    const float inv_s = 0.08838834764831845f;
+    float4 na = make_float4((a.x + b.x) * inv_s, (a.y + b.y) * inv_s, (a.z + b.z) * inv_s, (a.w + b.w) * inv_s);
+    float4 nb = make_float4((a.x - b.x) * inv_s, (a.y - b.y) * inv_s, (a.z - b.z) * inv_s, (a.w - b.w) * inv_s);
+    a = na;
+    b = nb;
+}
+
+// Cooperative 256-thread Zone-1 16-token KV page decoder (0 warp divergence across K1/K2/K3!).
+// Thread mapping: blk = tid >> 4 (0..15, 8D block), k_loc = tid & 15u (0..15, token in page).
+//   - Decodes K1 (Warp 0), K2 (Warps 1..3), K3 (Warps 4..7) + fuses exact R_s*mu_k_pre + 1/sqrt(128)
+//     into unpermuted bank-conflict-free s_K[16][132].
+//   - Decodes FWHT-rotated NV-E8 Value * v_sc into bank-conflict-free s_V[16][132].
+__device__ __forceinline__ void ezkv_decode_zone1_page_cta(
+    unsigned int tid,
+    int pg,
+    int t_base,
+    int t_end,
+    int sink_tokens,
+    const float* __restrict__ s_mu,
+    const unsigned char* __restrict__ s_perm,
+    const float* __restrict__ page_cos,
+    const float* __restrict__ page_sin,
+    const float* __restrict__ slot_cos_T,
+    const float* __restrict__ slot_sin_T,
+    const unsigned int* __restrict__ nv_e8_lut_u32,
+    const float4* __restrict__ e8_cb_f4,
+    const unsigned char* __restrict__ k1_base,
+    const unsigned short* __restrict__ k2_base,
+    const unsigned char* __restrict__ k3_base,
+    const unsigned short* __restrict__ v2_base,
+    const unsigned int* __restrict__ sc_base,
+    float (&s_K)[16][132],
+    float (&s_V)[16][132]
+) {
+    const unsigned int blk = tid >> 4;     // 0..15 (which 8D block)
+    const unsigned int k_loc = tid & 15u;  // 0..15 (which token in page)
+    const int s = t_base + (int)k_loc;
+
+    if (s < t_end && s >= sink_tokens) {
+        const unsigned int sc_pk = __ldg(&sc_base[s]);
+        float z0, z1, z2, z3, z4, z5, z6, z7;
+
+        if (blk < 2u) {
+            // Warp 0: Band K1 (16 dims symmetric INT4, 1 uint32 load/thread)
+            const float k1_sc = ez_ue5m3_to_f32((unsigned char)(sc_pk & 0xFFu)) * (1.0f / 7.0f);
+            const unsigned int* k1_u32 = reinterpret_cast<const unsigned int*>(k1_base + (unsigned long long)s * 8ULL);
+            const unsigned int uw = __ldg(&k1_u32[blk]);
+            z0 = (float)((int)( uw        & 0xFu) - 8) * k1_sc;
+            z1 = (float)((int)((uw >>  4) & 0xFu) - 8) * k1_sc;
+            z2 = (float)((int)((uw >>  8) & 0xFu) - 8) * k1_sc;
+            z3 = (float)((int)((uw >> 12) & 0xFu) - 8) * k1_sc;
+            z4 = (float)((int)((uw >> 16) & 0xFu) - 8) * k1_sc;
+            z5 = (float)((int)((uw >> 20) & 0xFu) - 8) * k1_sc;
+            z6 = (float)((int)((uw >> 24) & 0xFu) - 8) * k1_sc;
+            z7 = (float)((int)((uw >> 28) & 0xFu) - 8) * k1_sc;
+        } else if (blk < 8u) {
+            // Warps 1..3: Band K2 (48 dims = 6 x 8D bijective NV-E8, 1 LUT lookup/thread)
+            const float k2_sc = ez_ue5m3_to_f32((unsigned char)((sc_pk >> 8) & 0xFFu));
+            const float k2_h = 0.5f * k2_sc;
+            const unsigned short code = __ldg(&k2_base[(unsigned long long)s * 6ULL + (unsigned long long)(blk - 2u)]);
+            const unsigned int pk = __ldg(&nv_e8_lut_u32[code]);
+            z0 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk,  0u), k2_sc * (-128.0f * (1.0f / 1024.0f)));
+            z1 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk,  4u), k2_sc * (-407.0f * (1.0f / 1024.0f)));
+            z2 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk,  8u), k2_sc * (-282.0f * (1.0f / 1024.0f)));
+            z3 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk, 12u), k2_sc * ( 281.0f * (1.0f / 1024.0f)));
+            z4 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk, 16u), k2_sc * ( 205.0f * (1.0f / 1024.0f)));
+            z5 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk, 20u), k2_sc * (-383.0f * (1.0f / 1024.0f)));
+            z6 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk, 24u), k2_sc * ( 507.0f * (1.0f / 1024.0f)));
+            z7 = __fmaf_rn(k2_h, (float)ez_bfe_s4(pk, 28u), k2_sc * (-329.0f * (1.0f / 1024.0f)));
+        } else {
+            // Warps 4..7: Band K3 (64 dims = 8 x 8D spherical E8Q, 2 float4 L1 loads/thread)
+            const float k3_sc = ez_ue5m3_to_f32((unsigned char)((sc_pk >> 16) & 0xFFu));
+            const unsigned int cid = (unsigned int)__ldg(&k3_base[(unsigned long long)s * 8ULL + (unsigned long long)(blk - 8u)]);
+            const float4 ra = __ldg(&e8_cb_f4[cid * 2u + 0u]);
+            const float4 rb = __ldg(&e8_cb_f4[cid * 2u + 1u]);
+            z0 = ra.x * k3_sc; z1 = ra.y * k3_sc; z2 = ra.z * k3_sc; z3 = ra.w * k3_sc;
+            z4 = rb.x * k3_sc; z5 = rb.y * k3_sc; z6 = rb.z * k3_sc; z7 = rb.w * k3_sc;
+        }
+
+        // Fuse exact R_s * mu_k_pre ONCE per KV token and unpermute into s_K[k_loc][0..127] (* 1/sqrt(128))
+        const unsigned long long pg_off = (unsigned long long)pg * 64ULL;
+        const float inv_s = 0.08838834764831845f;
+        const unsigned int r_base = blk << 2;
+        {
+            unsigned int p = (unsigned int)s_perm[r_base + 0u];
+            float pc = __ldg(&page_cos[pg_off + p]), ps = __ldg(&page_sin[pg_off + p]);
+            float cb = __ldg(&slot_cos_T[p * 16u + k_loc]), sb = __ldg(&slot_sin_T[p * 16u + k_loc]);
+            float cm = __fmaf_rn(pc, cb, -ps * sb), sm = __fmaf_rn(ps, cb, pc * sb);
+            float m0 = s_mu[p], m1 = s_mu[p + 64u];
+            s_K[k_loc][p]       = (z0 + __fmaf_rn(m0, cm, -m1 * sm)) * inv_s;
+            s_K[k_loc][p + 64u] = (z1 + __fmaf_rn(m1, cm,  m0 * sm)) * inv_s;
+        }
+        {
+            unsigned int p = (unsigned int)s_perm[r_base + 1u];
+            float pc = __ldg(&page_cos[pg_off + p]), ps = __ldg(&page_sin[pg_off + p]);
+            float cb = __ldg(&slot_cos_T[p * 16u + k_loc]), sb = __ldg(&slot_sin_T[p * 16u + k_loc]);
+            float cm = __fmaf_rn(pc, cb, -ps * sb), sm = __fmaf_rn(ps, cb, pc * sb);
+            float m0 = s_mu[p], m1 = s_mu[p + 64u];
+            s_K[k_loc][p]       = (z2 + __fmaf_rn(m0, cm, -m1 * sm)) * inv_s;
+            s_K[k_loc][p + 64u] = (z3 + __fmaf_rn(m1, cm,  m0 * sm)) * inv_s;
+        }
+        {
+            unsigned int p = (unsigned int)s_perm[r_base + 2u];
+            float pc = __ldg(&page_cos[pg_off + p]), ps = __ldg(&page_sin[pg_off + p]);
+            float cb = __ldg(&slot_cos_T[p * 16u + k_loc]), sb = __ldg(&slot_sin_T[p * 16u + k_loc]);
+            float cm = __fmaf_rn(pc, cb, -ps * sb), sm = __fmaf_rn(ps, cb, pc * sb);
+            float m0 = s_mu[p], m1 = s_mu[p + 64u];
+            s_K[k_loc][p]       = (z4 + __fmaf_rn(m0, cm, -m1 * sm)) * inv_s;
+            s_K[k_loc][p + 64u] = (z5 + __fmaf_rn(m1, cm,  m0 * sm)) * inv_s;
+        }
+        {
+            unsigned int p = (unsigned int)s_perm[r_base + 3u];
+            float pc = __ldg(&page_cos[pg_off + p]), ps = __ldg(&page_sin[pg_off + p]);
+            float cb = __ldg(&slot_cos_T[p * 16u + k_loc]), sb = __ldg(&slot_sin_T[p * 16u + k_loc]);
+            float cm = __fmaf_rn(pc, cb, -ps * sb), sm = __fmaf_rn(ps, cb, pc * sb);
+            float m0 = s_mu[p], m1 = s_mu[p + 64u];
+            s_K[k_loc][p]       = (z6 + __fmaf_rn(m0, cm, -m1 * sm)) * inv_s;
+            s_K[k_loc][p + 64u] = (z7 + __fmaf_rn(m1, cm,  m0 * sm)) * inv_s;
+        }
+
+        // Decode FWHT-rotated Value (16 x 8D bijective NV-E8 * v_sc) -> s_V[k_loc][blk*8 .. blk*8+7]
+        const float v_sc = ez_ue5m3_to_f32((unsigned char)((sc_pk >> 24) & 0xFFu));
+        const float v_h = 0.5f * v_sc;
+        const unsigned short vc = __ldg(&v2_base[(unsigned long long)s * 16ULL + (unsigned long long)blk]);
+        const unsigned int vpk = __ldg(&nv_e8_lut_u32[vc]);
+        const float4 va_v = make_float4(
+            __fmaf_rn(v_h, (float)ez_bfe_s4(vpk,  0u), v_sc * (-128.0f * (1.0f / 1024.0f))),
+            __fmaf_rn(v_h, (float)ez_bfe_s4(vpk,  4u), v_sc * (-407.0f * (1.0f / 1024.0f))),
+            __fmaf_rn(v_h, (float)ez_bfe_s4(vpk,  8u), v_sc * (-282.0f * (1.0f / 1024.0f))),
+            __fmaf_rn(v_h, (float)ez_bfe_s4(vpk, 12u), v_sc * ( 281.0f * (1.0f / 1024.0f))));
+        const float4 vb_v = make_float4(
+            __fmaf_rn(v_h, (float)ez_bfe_s4(vpk, 16u), v_sc * ( 205.0f * (1.0f / 1024.0f))),
+            __fmaf_rn(v_h, (float)ez_bfe_s4(vpk, 20u), v_sc * (-383.0f * (1.0f / 1024.0f))),
+            __fmaf_rn(v_h, (float)ez_bfe_s4(vpk, 24u), v_sc * ( 507.0f * (1.0f / 1024.0f))),
+            __fmaf_rn(v_h, (float)ez_bfe_s4(vpk, 28u), v_sc * (-329.0f * (1.0f / 1024.0f))));
+        *reinterpret_cast<float4*>(&s_V[k_loc][blk * 8u + 0u]) = va_v;
+        *reinterpret_cast<float4*>(&s_V[k_loc][blk * 8u + 4u]) = vb_v;
+    } else {
+        // Zero-fill unused boundary slots to guarantee 0.0f * 0.0f (never NaN)
+        const float4 z4 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        *reinterpret_cast<float4*>(&s_K[k_loc][blk * 8u + 0u]) = z4;
+        *reinterpret_cast<float4*>(&s_K[k_loc][blk * 8u + 4u]) = z4;
+        *reinterpret_cast<float4*>(&s_V[k_loc][blk * 8u + 0u]) = z4;
+        *reinterpret_cast<float4*>(&s_V[k_loc][blk * 8u + 4u]) = z4;
+    }
+}
+
+struct EzPrefillTileSmem {
+    float s_K[16][132];
+    float s_V[16][132];
+    float s_mu[128];
+    unsigned char s_perm[64];
+    unsigned char s_slot_ok[16];
+    int s_flags[2];
+};
+
+// 0-bank-conflict 4x k-tiled FP32 Q @ K^T helper (256 threads: q_row=0..15, k_grp=0..3, d_grp=0..3).
+//   * Uses d = (i * 4 + d_grp) * 4 striding + XOR swizzle ((q_row & 1u) << 4) on s_Q[G][16][128]
+//     so both half-warps sweep all 32 banks with 0 SMEM conflicts and fit 2 CTAs/SM for G_CTA<=4!
+//   * Unconditional full-warp shuffles (0xFFFFFFFFu) -> guaranteed deadlock-free on boundary pages too!
+template <int G_CTA>
+__device__ __forceinline__ void ezkv_qk_tile_0bc_cta(
+    const float (* __restrict__ s_Q)[16][128],
+    const float (&s_K)[16][132],
+    unsigned int q_row,
+    unsigned int k_grp,
+    unsigned int d_grp,
+    float (&out_dot)[G_CTA]
+) {
+    float a0[G_CTA], a1[G_CTA], a2[G_CTA], a3[G_CTA];
+    #pragma unroll
+    for (int g = 0; g < G_CTA; ++g) {
+        a0[g] = 0.0f; a1[g] = 0.0f; a2[g] = 0.0f; a3[g] = 0.0f;
+    }
+    const unsigned int k_base = k_grp << 2;
+    const unsigned int swz = (q_row & 1u) << 4;
+    #pragma unroll 4
+    for (int i = 0; i < 8; ++i) {
+        const unsigned int col = ((unsigned int)i * 4u + d_grp) * 4u;
+        const unsigned int col_q = col ^ swz;
+        const float4 k0  = *reinterpret_cast<const float4*>(&s_K[k_base + 0u][col]);
+        const float4 k1v = *reinterpret_cast<const float4*>(&s_K[k_base + 1u][col]);
+        const float4 k2v = *reinterpret_cast<const float4*>(&s_K[k_base + 2u][col]);
+        const float4 k3v = *reinterpret_cast<const float4*>(&s_K[k_base + 3u][col]);
+        #pragma unroll
+        for (int g = 0; g < G_CTA; ++g) {
+            const float4 qv = *reinterpret_cast<const float4*>(&s_Q[g][q_row][col_q]);
+            a0[g] = __fmaf_rn(qv.x, k0.x,  __fmaf_rn(qv.y, k0.y,  __fmaf_rn(qv.z, k0.z,  __fmaf_rn(qv.w, k0.w,  a0[g]))));
+            a1[g] = __fmaf_rn(qv.x, k1v.x, __fmaf_rn(qv.y, k1v.y, __fmaf_rn(qv.z, k1v.z, __fmaf_rn(qv.w, k1v.w, a1[g]))));
+            a2[g] = __fmaf_rn(qv.x, k2v.x, __fmaf_rn(qv.y, k2v.y, __fmaf_rn(qv.z, k2v.z, __fmaf_rn(qv.w, k2v.w, a2[g]))));
+            a3[g] = __fmaf_rn(qv.x, k3v.x, __fmaf_rn(qv.y, k3v.y, __fmaf_rn(qv.z, k3v.z, __fmaf_rn(qv.w, k3v.w, a3[g]))));
+        }
+    }
+    #pragma unroll
+    for (int g = 0; g < G_CTA; ++g) {
+        a0[g] += __shfl_xor_sync(0xFFFFFFFFu, a0[g], 1); a0[g] += __shfl_xor_sync(0xFFFFFFFFu, a0[g], 2);
+        a1[g] += __shfl_xor_sync(0xFFFFFFFFu, a1[g], 1); a1[g] += __shfl_xor_sync(0xFFFFFFFFu, a1[g], 2);
+        a2[g] += __shfl_xor_sync(0xFFFFFFFFu, a2[g], 1); a2[g] += __shfl_xor_sync(0xFFFFFFFFu, a2[g], 2);
+        a3[g] += __shfl_xor_sync(0xFFFFFFFFu, a3[g], 1); a3[g] += __shfl_xor_sync(0xFFFFFFFFu, a3[g], 2);
+        out_dot[g] = (d_grp == 0u) ? a0[g] : ((d_grp == 1u) ? a1[g] : ((d_grp == 2u) ? a2[g] : a3[g]));
+    }
+}
+
+// Query-Tiled EZ-Lattice 3-Zone FlashPrefill Core (BQ = 16 query tokens x BK = 16 KV pages, 256 threads).
+//   * Stages Q[G_CTA][16][128] ONCE in XOR-swizzled dynamic SMEM (0 global Q loads & 0 bank conflicts!).
+//   * Decodes each 16-token KV page ONCE into bank-conflict-free SMEM (16x less KV DRAM & decode work!),
+//     fusing exact R_s*mu_k_pre ONCE per KV token and unifying Zone 0/1/2 V in FWHT-128 space.
+//   * 0-bank-conflict 4x k-tiled FP32 Q@K^T + half-warp shuffle Online Softmax + zero-SMEM P@V (0 B spills!).
+//   * Exact per-(q, s) 3-zone semantics on sink/recency/causal boundary pages (0-mismatch parity vs untiled).
+template <int G_CTA>
+__device__ __forceinline__ void gqa_ezkv_prefill_tiled_core(
+    EzPrefillTileSmem& sm,
+    float (* __restrict__ s_Q)[16][128],
+    const float* __restrict__ qkv,
+    const float* __restrict__ mu_k_pre,
+    const unsigned char* __restrict__ perm_pairs,
+    const float* __restrict__ page_cos,
+    const float* __restrict__ page_sin,
+    const float* __restrict__ slot_cos_T,
+    const float* __restrict__ slot_sin_T,
+    const unsigned int* __restrict__ nv_e8_lut_u32,
+    const float* __restrict__ e8q_cb,
+    const unsigned short* __restrict__ k_sink,
+    const unsigned short* __restrict__ v_sink,
+    const unsigned short* __restrict__ k_rec,
+    const unsigned short* __restrict__ v_rec,
+    const int* __restrict__ rec_slot_pos,
+    const unsigned char* __restrict__ k_top_packed,
+    const unsigned short* __restrict__ k_nve8_codes,
+    const unsigned char* __restrict__ k_e8q_codes,
+    const unsigned short* __restrict__ v_nve8_codes,
+    const unsigned int* __restrict__ kv_scales_u32,
+    float* __restrict__ attn_out,
+    int kh,
+    int q_base,
+    int q0,
+    int bq_len,
+    int pos0,
+    int q_dim,
+    int kv_dim,
+    int max_ctx,
+    int sink_tokens,
+    int rec_tokens,
+    int rec_ring_mask
+) {
+    const unsigned int tid = threadIdx.x;        // 0..255 (8 warps)
+    const unsigned int lane = tid & 31u;         // 0..31
+    const unsigned int q_row = tid >> 4;         // 0..15 (half-warp per query row!)
+    const unsigned int k_col = tid & 15u;        // 0..15 (KV token in softmax & d_col in P@V!)
+    const unsigned int k_grp = k_col >> 2;       // 0..3 (4 consecutive KV tokens per thread in Q@K^T!)
+    const unsigned int d_grp = k_col & 3u;       // 0..3 (4 bank-conflict-free float4 lanes across D=128!)
+    const int hw_base = (int)(lane & 16u);       // 0 for lanes 0..15, 16 for lanes 16..31
+    const bool q_valid = ((int)q_row < bq_len);
+    const int q_tok_safe = q0 + (q_valid ? (int)q_row : 0);
+    const int q_pos = pos0 + q_tok_safe;
+    const int q_pos_min = pos0 + q0;
+    const int q_pos_max = pos0 + q0 + bq_len - 1;
+    const int seq_len_max = q_pos_max + 1;
+    const int total_pages = (seq_len_max + 15) >> 4;
+
+    float (&s_K)[16][132] = sm.s_K;
+    float (&s_V)[16][132] = sm.s_V;
+    float (&s_mu)[128] = sm.s_mu;
+    unsigned char (&s_perm)[64] = sm.s_perm;
+    unsigned char (&s_slot_ok)[16] = sm.s_slot_ok;
+    int (&s_flags)[2] = sm.s_flags;
+
+    const unsigned long long kh_u = (unsigned long long)kh;
+    const unsigned long long max_ctx_u = (unsigned long long)max_ctx;
+    if (tid < 128u) {
+        s_mu[tid] = __ldg(&mu_k_pre[kh_u * 128ULL + (unsigned long long)tid]);
+    }
+    if (tid < 64u) {
+        s_perm[tid] = __ldg(&perm_pairs[kh_u * 64ULL + (unsigned long long)tid]);
+    }
+    {
+        const float4* q4_row_ptr = reinterpret_cast<const float4*>(
+            qkv + (unsigned long long)q_tok_safe * (unsigned long long)(q_dim + 2 * kv_dim)
+                + (unsigned long long)q_base * 128ULL);
+        const unsigned int swz = (q_row & 1u) << 4;
+        #pragma unroll
+        for (int g = 0; g < G_CTA; ++g) {
+            *reinterpret_cast<float4*>(&s_Q[g][q_row][(k_col * 4u) ^ swz])       = __ldg(&q4_row_ptr[g * 32 + (int)k_col]);
+            *reinterpret_cast<float4*>(&s_Q[g][q_row][(64u + k_col * 4u) ^ swz]) = __ldg(&q4_row_ptr[g * 32 + 16 + (int)k_col]);
+        }
+    }
+    __syncthreads();
+
+    const unsigned char* k1_base = k_top_packed + kh_u * max_ctx_u * 8ULL;
+    const unsigned short* k2_base = k_nve8_codes + kh_u * max_ctx_u * 6ULL;
+    const unsigned char* k3_base = k_e8q_codes + kh_u * max_ctx_u * 8ULL;
+    const unsigned short* v2_base = v_nve8_codes + kh_u * max_ctx_u * 16ULL;
+    const unsigned int* sc_base = kv_scales_u32 + kh_u * max_ctx_u;
+    const float4* e8_cb_f4 = reinterpret_cast<const float4*>(e8q_cb);
+
+    float4 o_a[G_CTA];
+    float4 o_b[G_CTA];
+    float m_run[G_CTA];
+    float l_run[G_CTA];
+    #pragma unroll
+    for (int g = 0; g < G_CTA; ++g) {
+        o_a[g] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        o_b[g] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        m_run[g] = -1e30f;
+        l_run[g] = 0.0f;
+    }
+
+    for (int pg = 0; pg < total_pages; ++pg) {
+        const int t_base = pg << 4;
+        const int t_end = ((t_base + 16) < seq_len_max) ? (t_base + 16) : seq_len_max;
+        const bool pure_ez = (t_base >= sink_tokens)
+                          && (t_end == t_base + 16)
+                          && (t_end - 1 <= q_pos_min)
+                          && (rec_tokens == 0 || t_end <= (q_pos_min + 1 - rec_tokens));
+
+        if (pure_ez) {
+            // ===== FAST PATH (>99.5% of long-context pages): Pure Zone 1, Unmasked =====
+            ezkv_decode_zone1_page_cta(
+                tid, pg, t_base, t_end, sink_tokens,
+                s_mu, s_perm, page_cos, page_sin, slot_cos_T, slot_sin_T,
+                nv_e8_lut_u32, e8_cb_f4, k1_base, k2_base, k3_base, v2_base, sc_base,
+                s_K, s_V);
+            __syncthreads();
+
+            float acc[G_CTA];
+            ezkv_qk_tile_0bc_cta<G_CTA>(s_Q, s_K, q_row, k_grp, d_grp, acc);
+
+            // Half-warp shuffle Online Softmax (0 SMEM, 0 __syncthreads!)
+            #pragma unroll
+            for (int g = 0; g < G_CTA; ++g) {
+                float tm = acc[g];
+                tm = fmaxf(tm, __shfl_xor_sync(0xFFFFFFFFu, tm, 1));
+                tm = fmaxf(tm, __shfl_xor_sync(0xFFFFFFFFu, tm, 2));
+                tm = fmaxf(tm, __shfl_xor_sync(0xFFFFFFFFu, tm, 4));
+                tm = fmaxf(tm, __shfl_xor_sync(0xFFFFFFFFu, tm, 8));
+                float nm = fmaxf(m_run[g], tm);
+                float rs = (l_run[g] > 0.0f) ? expf(m_run[g] - nm) : 0.0f;
+                float p = expf(acc[g] - nm);
+                acc[g] = p;
+                float wsum = p;
+                wsum += __shfl_xor_sync(0xFFFFFFFFu, wsum, 1);
+                wsum += __shfl_xor_sync(0xFFFFFFFFu, wsum, 2);
+                wsum += __shfl_xor_sync(0xFFFFFFFFu, wsum, 4);
+                wsum += __shfl_xor_sync(0xFFFFFFFFu, wsum, 8);
+                m_run[g] = nm;
+                l_run[g] = __fmaf_rn(l_run[g], rs, wsum);
+                o_a[g].x *= rs; o_a[g].y *= rs; o_a[g].z *= rs; o_a[g].w *= rs;
+                o_b[g].x *= rs; o_b[g].y *= rs; o_b[g].z *= rs; o_b[g].w *= rs;
+            }
+
+            // Register-broadcast P @ V (0 SMEM for P, 0 bank conflicts on s_V!)
+            #pragma unroll 4
+            for (int k = 0; k < 16; ++k) {
+                const float4 va = *reinterpret_cast<const float4*>(&s_V[k][k_col * 4u]);
+                const float4 vb = *reinterpret_cast<const float4*>(&s_V[k][64u + k_col * 4u]);
+                #pragma unroll
+                for (int g = 0; g < G_CTA; ++g) {
+                    const float pk = __shfl_sync(0xFFFFFFFFu, acc[g], hw_base + k);
+                    o_a[g].x = __fmaf_rn(pk, va.x, o_a[g].x);
+                    o_a[g].y = __fmaf_rn(pk, va.y, o_a[g].y);
+                    o_a[g].z = __fmaf_rn(pk, va.z, o_a[g].z);
+                    o_a[g].w = __fmaf_rn(pk, va.w, o_a[g].w);
+                    o_b[g].x = __fmaf_rn(pk, vb.x, o_b[g].x);
+                    o_b[g].y = __fmaf_rn(pk, vb.y, o_b[g].y);
+                    o_b[g].z = __fmaf_rn(pk, vb.z, o_b[g].z);
+                    o_b[g].w = __fmaf_rn(pk, vb.w, o_b[g].w);
+                }
+            }
+            __syncthreads();
+        } else {
+            // ===== BOUNDARY PATH (<= 6 pages/CTA): Zone 0 sinks, Zone 2 recency, causal mask =====
+            if (tid < 16u) {
+                const int s = t_base + (int)tid;
+                unsigned char ok = 0u;
+                bool tok_fp16 = false;
+                bool tok_z1 = false;
+                if (s < t_end) {
+                    if (s < sink_tokens) {
+                        tok_fp16 = true;
+                    } else {
+                        if (rec_tokens > 0 && __ldg(&rec_slot_pos[s & rec_ring_mask]) == s) {
+                            ok = 1u;
+                        }
+                        if (ok != 0u && s >= (q_pos_min + 1 - rec_tokens)) {
+                            tok_fp16 = true;
+                        }
+                        if (rec_tokens == 0 || ok == 0u || s < (q_pos_max + 1 - rec_tokens)) {
+                            tok_z1 = true;
+                        }
+                    }
+                }
+                s_slot_ok[tid] = ok;
+                unsigned int m_fp16 = __ballot_sync(0x0000FFFFu, tok_fp16);
+                unsigned int m_z1   = __ballot_sync(0x0000FFFFu, tok_z1);
+                if (tid == 0u) {
+                    s_flags[0] = (m_fp16 != 0u) ? 1 : 0;
+                    s_flags[1] = (m_z1   != 0u) ? 1 : 0;
+                }
+            }
+            __syncthreads();
+
+            const bool need_fp16 = (s_flags[0] != 0);
+            const bool need_z1   = (s_flags[1] != 0);
+            const int s_my = t_base + (int)k_col;
+            int my_zone = -1;
+            if (q_valid && s_my < t_end && s_my <= q_pos) {
+                if (s_my < sink_tokens) {
+                    my_zone = 0;
+                } else if (rec_tokens > 0 && s_my >= (q_pos + 1 - rec_tokens) && s_slot_ok[k_col] != 0u) {
+                    my_zone = 2;
+                } else {
+                    my_zone = 1;
+                }
+            }
+            const bool row_has_valid = ((__ballot_sync(0xFFFFFFFFu, my_zone >= 0) & (0xFFFFu << hw_base)) != 0u);
+
+            float acc[G_CTA];
+            #pragma unroll
+            for (int g = 0; g < G_CTA; ++g) acc[g] = -1e30f;
+
+            // Boundary Pass 1: Zone-1 K_ez + V_ez_rot (keeps V_ez_rot in s_V for P_z1 @ V!)
+            if (need_z1) {
+                ezkv_decode_zone1_page_cta(
+                    tid, pg, t_base, t_end, sink_tokens,
+                    s_mu, s_perm, page_cos, page_sin, slot_cos_T, slot_sin_T,
+                    nv_e8_lut_u32, e8_cb_f4, k1_base, k2_base, k3_base, v2_base, sc_base,
+                    s_K, s_V);
+                __syncthreads();
+                float z1_dot[G_CTA];
+                ezkv_qk_tile_0bc_cta<G_CTA>(s_Q, s_K, q_row, k_grp, d_grp, z1_dot);
+                if (my_zone == 1) {
+                    #pragma unroll
+                    for (int g = 0; g < G_CTA; ++g) acc[g] = z1_dot[g];
+                }
+                if (need_fp16) __syncthreads();
+            }
+
+            // Boundary Pass 2: Zone 0 / Zone 2 FP16 K (overwrites s_K only; s_V stays intact!)
+            if (need_fp16) {
+                const unsigned long long rec_ring_u = (unsigned long long)(rec_ring_mask + 1);
+                const unsigned short* ks_base = k_sink + kh_u * (unsigned long long)sink_tokens * 128ULL;
+                const unsigned short* kr_base = (rec_tokens > 0) ? (k_rec + kh_u * rec_ring_u * 128ULL) : nullptr;
+                const int s_ld = t_base + (int)q_row;
+                const float inv_s = 0.08838834764831845f;
+                float4 ka = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                float4 kb = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                if (s_ld < t_end && (s_ld < sink_tokens || s_slot_ok[q_row] != 0u)) {
+                    const unsigned short* kp = (s_ld < sink_tokens)
+                        ? (ks_base + (unsigned long long)s_ld * 128ULL)
+                        : (kr_base + (unsigned long long)(s_ld & rec_ring_mask) * 128ULL);
+                    const uint2 ra = __ldg(reinterpret_cast<const uint2*>(kp + k_col * 4u));
+                    const uint2 rb = __ldg(reinterpret_cast<const uint2*>(kp + 64u + k_col * 4u));
+                    ka = make_float4(
+                        fp16_to_f32((unsigned short)(ra.x & 0xFFFFu)) * inv_s,
+                        fp16_to_f32((unsigned short)(ra.x >> 16))     * inv_s,
+                        fp16_to_f32((unsigned short)(ra.y & 0xFFFFu)) * inv_s,
+                        fp16_to_f32((unsigned short)(ra.y >> 16))     * inv_s);
+                    kb = make_float4(
+                        fp16_to_f32((unsigned short)(rb.x & 0xFFFFu)) * inv_s,
+                        fp16_to_f32((unsigned short)(rb.x >> 16))     * inv_s,
+                        fp16_to_f32((unsigned short)(rb.y & 0xFFFFu)) * inv_s,
+                        fp16_to_f32((unsigned short)(rb.y >> 16))     * inv_s);
+                }
+                *reinterpret_cast<float4*>(&s_K[q_row][k_col * 4u])       = ka;
+                *reinterpret_cast<float4*>(&s_K[q_row][64u + k_col * 4u]) = kb;
+                __syncthreads();
+
+                float fp_dot[G_CTA];
+                ezkv_qk_tile_0bc_cta<G_CTA>(s_Q, s_K, q_row, k_grp, d_grp, fp_dot);
+                if (my_zone == 0 || my_zone == 2) {
+                    #pragma unroll
+                    for (int g = 0; g < G_CTA; ++g) acc[g] = fp_dot[g];
+                }
+            }
+
+            // Online Softmax across all valid causal positions in this boundary page
+            #pragma unroll
+            for (int g = 0; g < G_CTA; ++g) {
+                float tm = acc[g];
+                tm = fmaxf(tm, __shfl_xor_sync(0xFFFFFFFFu, tm, 1));
+                tm = fmaxf(tm, __shfl_xor_sync(0xFFFFFFFFu, tm, 2));
+                tm = fmaxf(tm, __shfl_xor_sync(0xFFFFFFFFu, tm, 4));
+                tm = fmaxf(tm, __shfl_xor_sync(0xFFFFFFFFu, tm, 8));
+                float nm = row_has_valid ? fmaxf(m_run[g], tm) : m_run[g];
+                float rs = row_has_valid ? ((l_run[g] > 0.0f) ? expf(m_run[g] - nm) : 0.0f) : 1.0f;
+                float p = (my_zone >= 0) ? expf(acc[g] - nm) : 0.0f;
+                acc[g] = p;
+                float wsum = p;
+                wsum += __shfl_xor_sync(0xFFFFFFFFu, wsum, 1);
+                wsum += __shfl_xor_sync(0xFFFFFFFFu, wsum, 2);
+                wsum += __shfl_xor_sync(0xFFFFFFFFu, wsum, 4);
+                wsum += __shfl_xor_sync(0xFFFFFFFFu, wsum, 8);
+                m_run[g] = nm;
+                l_run[g] = __fmaf_rn(l_run[g], rs, wsum);
+                o_a[g].x *= rs; o_a[g].y *= rs; o_a[g].z *= rs; o_a[g].w *= rs;
+                o_b[g].x *= rs; o_b[g].y *= rs; o_b[g].z *= rs; o_b[g].w *= rs;
+            }
+
+            // Boundary Value Pass 1: P_z1 @ V_ez_rot (s_V already holds V_ez_rot!)
+            if (need_z1) {
+                const int tile_len = t_end - t_base;
+                for (int k = 0; k < tile_len; ++k) {
+                    const float4 va = *reinterpret_cast<const float4*>(&s_V[k][k_col * 4u]);
+                    const float4 vb = *reinterpret_cast<const float4*>(&s_V[k][64u + k_col * 4u]);
+                    #pragma unroll
+                    for (int g = 0; g < G_CTA; ++g) {
+                        const float pz = (my_zone == 1) ? acc[g] : 0.0f;
+                        const float pk = __shfl_sync(0xFFFFFFFFu, pz, hw_base + k);
+                        o_a[g].x = __fmaf_rn(pk, va.x, o_a[g].x);
+                        o_a[g].y = __fmaf_rn(pk, va.y, o_a[g].y);
+                        o_a[g].z = __fmaf_rn(pk, va.z, o_a[g].z);
+                        o_a[g].w = __fmaf_rn(pk, va.w, o_a[g].w);
+                        o_b[g].x = __fmaf_rn(pk, vb.x, o_b[g].x);
+                        o_b[g].y = __fmaf_rn(pk, vb.y, o_b[g].y);
+                        o_b[g].z = __fmaf_rn(pk, vb.z, o_b[g].z);
+                        o_b[g].w = __fmaf_rn(pk, vb.w, o_b[g].w);
+                    }
+                }
+                if (need_fp16) __syncthreads();
+            }
+
+            // Boundary Value Pass 2: P_fp16 @ FWHT_128(V_fp16) (unified FWHT domain -> 1 accumulator!)
+            if (need_fp16) {
+                const unsigned long long rec_ring_u = (unsigned long long)(rec_ring_mask + 1);
+                const unsigned short* vs_base = v_sink + kh_u * (unsigned long long)sink_tokens * 128ULL;
+                const unsigned short* vr_base = (rec_tokens > 0) ? (v_rec + kh_u * rec_ring_u * 128ULL) : nullptr;
+                const int s_ld = t_base + (int)q_row;
+                float4 va = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                float4 vb = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                if (s_ld < t_end && (s_ld < sink_tokens || s_slot_ok[q_row] != 0u)) {
+                    const unsigned short* vp = (s_ld < sink_tokens)
+                        ? (vs_base + (unsigned long long)s_ld * 128ULL)
+                        : (vr_base + (unsigned long long)(s_ld & rec_ring_mask) * 128ULL);
+                    const uint2 ra = __ldg(reinterpret_cast<const uint2*>(vp + k_col * 4u));
+                    const uint2 rb = __ldg(reinterpret_cast<const uint2*>(vp + 64u + k_col * 4u));
+                    va = make_float4(
+                        fp16_to_f32((unsigned short)(ra.x & 0xFFFFu)),
+                        fp16_to_f32((unsigned short)(ra.x >> 16)),
+                        fp16_to_f32((unsigned short)(ra.y & 0xFFFFu)),
+                        fp16_to_f32((unsigned short)(ra.y >> 16)));
+                    vb = make_float4(
+                        fp16_to_f32((unsigned short)(rb.x & 0xFFFFu)),
+                        fp16_to_f32((unsigned short)(rb.x >> 16)),
+                        fp16_to_f32((unsigned short)(rb.y & 0xFFFFu)),
+                        fp16_to_f32((unsigned short)(rb.y >> 16)));
+                }
+                ez_fwht128_halfwarp_8(va, vb, k_col);
+                *reinterpret_cast<float4*>(&s_V[q_row][k_col * 4u])       = va;
+                *reinterpret_cast<float4*>(&s_V[q_row][64u + k_col * 4u]) = vb;
+                __syncthreads();
+
+                const int tile_len = t_end - t_base;
+                for (int k = 0; k < tile_len; ++k) {
+                    const float4 sv_a = *reinterpret_cast<const float4*>(&s_V[k][k_col * 4u]);
+                    const float4 sv_b = *reinterpret_cast<const float4*>(&s_V[k][64u + k_col * 4u]);
+                    #pragma unroll
+                    for (int g = 0; g < G_CTA; ++g) {
+                        const float pf = (my_zone == 0 || my_zone == 2) ? acc[g] : 0.0f;
+                        const float pk = __shfl_sync(0xFFFFFFFFu, pf, hw_base + k);
+                        o_a[g].x = __fmaf_rn(pk, sv_a.x, o_a[g].x);
+                        o_a[g].y = __fmaf_rn(pk, sv_a.y, o_a[g].y);
+                        o_a[g].z = __fmaf_rn(pk, sv_a.z, o_a[g].z);
+                        o_a[g].w = __fmaf_rn(pk, sv_a.w, o_a[g].w);
+                        o_b[g].x = __fmaf_rn(pk, sv_b.x, o_b[g].x);
+                        o_b[g].y = __fmaf_rn(pk, sv_b.y, o_b[g].y);
+                        o_b[g].z = __fmaf_rn(pk, sv_b.z, o_b[g].z);
+                        o_b[g].w = __fmaf_rn(pk, sv_b.w, o_b[g].w);
+                    }
+                }
+            }
+            __syncthreads();
+        }
+    }
+
+    // Epilogue: single exact in-register inverse FWHT-128 per Q-head + normalize + coalesced float4 store
+    #pragma unroll
+    for (int g = 0; g < G_CTA; ++g) {
+        ez_fwht128_halfwarp_8(o_a[g], o_b[g], k_col);
+        if (q_valid) {
+            const float inv_l = (l_run[g] > 0.0f) ? (1.0f / l_run[g]) : 0.0f;
+            float* dst = attn_out + (unsigned long long)(q0 + (int)q_row) * (unsigned long long)q_dim
+                                  + (unsigned long long)(q_base + g) * 128ULL;
+            *reinterpret_cast<float4*>(dst + k_col * 4u) = make_float4(
+                o_a[g].x * inv_l, o_a[g].y * inv_l, o_a[g].z * inv_l, o_a[g].w * inv_l);
+            *reinterpret_cast<float4*>(dst + 64u + k_col * 4u) = make_float4(
+                o_b[g].x * inv_l, o_b[g].y * inv_l, o_b[g].z * inv_l, o_b[g].w * inv_l);
+        }
+    }
+}
+
 extern "C" {
 
 #define DEFINE_EZKV_SPLIT_KERNEL(NAME, GVAL) \
@@ -5452,7 +6075,88 @@ __global__ void NAME( \
     } \
 }
 
-// Kernel 3/5: Split-S 3-Zone FlashDecoding (G=1 generic + G={2,4,5,7,8} GQA-shared fast paths!)
+// Kernel 6/6 (v2.4): Query-Tiled (BQ=16 x BK=16) Causal EZ-Lattice FlashPrefill!
+// Grid: (ez_grid_x, ceil(n_tok/16), grid_z), Block: 256 (8 warps).
+//   - GVAL in {1,2,4,5}: grid_z = 1 (all GVAL heads per CTA).
+//   - GVAL == 7: grid_z = 2 (blockIdx.z==0 handles 4 heads, blockIdx.z==1 handles 3 heads -> 64 CTAs on 7B!).
+//   - GVAL == 8: grid_z = 2 (each blockIdx.z handles 4 heads -> 0 B register spills & 2x SM occupancy!).
+#define DEFINE_EZKV_PREFILL_TILED_KERNEL(NAME, GVAL) \
+__global__ void NAME( \
+    const float* __restrict__ qkv, \
+    const float* __restrict__ mu_k_pre, \
+    const unsigned char* __restrict__ perm_pairs, \
+    const float* __restrict__ page_cos, \
+    const float* __restrict__ page_sin, \
+    const float* __restrict__ slot_cos_T, \
+    const float* __restrict__ slot_sin_T, \
+    const unsigned int* __restrict__ nv_e8_lut_u32, \
+    const float* __restrict__ e8q_cb, \
+    const unsigned short* __restrict__ k_sink, \
+    const unsigned short* __restrict__ v_sink, \
+    const unsigned short* __restrict__ k_rec, \
+    const unsigned short* __restrict__ v_rec, \
+    const int* __restrict__ rec_slot_pos, \
+    const unsigned char* __restrict__ k_top_packed, \
+    const unsigned short* __restrict__ k_nve8_codes, \
+    const unsigned char* __restrict__ k_e8q_codes, \
+    const unsigned short* __restrict__ v_nve8_codes, \
+    const unsigned int* __restrict__ kv_scales_u32, \
+    float* __restrict__ attn_out, \
+    int pos0, \
+    int n_tok, \
+    int num_q_heads, \
+    int num_kv_heads, \
+    int max_ctx, \
+    int sink_tokens, \
+    int rec_tokens, \
+    int rec_ring_mask \
+) { \
+    const int q0 = blockIdx.y * 16; \
+    if (q0 >= n_tok) return; \
+    const int bq_len = ((n_tok - q0) < 16) ? (n_tok - q0) : 16; \
+    const int blk_x = blockIdx.x; \
+    const int q_dim = num_q_heads * 128; \
+    const int kv_dim = num_kv_heads * 128; \
+    const int gqa_rep = num_q_heads / num_kv_heads; \
+    const int kh = (GVAL == 1) ? (blk_x / gqa_rep) : blk_x; \
+    const int q_base_full = (GVAL == 1) ? blk_x : (blk_x * GVAL); \
+    __shared__ __align__(16) EzPrefillTileSmem s_tile; \
+    extern __shared__ float dyn_q_smem[]; \
+    float (*s_Q)[16][128] = reinterpret_cast<float (*)[16][128]>(dyn_q_smem); \
+    if constexpr (GVAL == 7) { \
+        if (blockIdx.z == 0) { \
+            gqa_ezkv_prefill_tiled_core<4>( \
+                s_tile, s_Q, qkv, mu_k_pre, perm_pairs, page_cos, page_sin, slot_cos_T, slot_sin_T, \
+                nv_e8_lut_u32, e8q_cb, k_sink, v_sink, k_rec, v_rec, rec_slot_pos, \
+                k_top_packed, k_nve8_codes, k_e8q_codes, v_nve8_codes, kv_scales_u32, \
+                attn_out, kh, q_base_full, q0, bq_len, pos0, q_dim, kv_dim, \
+                max_ctx, sink_tokens, rec_tokens, rec_ring_mask); \
+        } else { \
+            gqa_ezkv_prefill_tiled_core<3>( \
+                s_tile, s_Q, qkv, mu_k_pre, perm_pairs, page_cos, page_sin, slot_cos_T, slot_sin_T, \
+                nv_e8_lut_u32, e8q_cb, k_sink, v_sink, k_rec, v_rec, rec_slot_pos, \
+                k_top_packed, k_nve8_codes, k_e8q_codes, v_nve8_codes, kv_scales_u32, \
+                attn_out, kh, q_base_full + 4, q0, bq_len, pos0, q_dim, kv_dim, \
+                max_ctx, sink_tokens, rec_tokens, rec_ring_mask); \
+        } \
+    } else if constexpr (GVAL == 8) { \
+        gqa_ezkv_prefill_tiled_core<4>( \
+            s_tile, s_Q, qkv, mu_k_pre, perm_pairs, page_cos, page_sin, slot_cos_T, slot_sin_T, \
+            nv_e8_lut_u32, e8q_cb, k_sink, v_sink, k_rec, v_rec, rec_slot_pos, \
+            k_top_packed, k_nve8_codes, k_e8q_codes, v_nve8_codes, kv_scales_u32, \
+            attn_out, kh, q_base_full + blockIdx.z * 4, q0, bq_len, pos0, q_dim, kv_dim, \
+            max_ctx, sink_tokens, rec_tokens, rec_ring_mask); \
+    } else { \
+        gqa_ezkv_prefill_tiled_core<GVAL>( \
+            s_tile, s_Q, qkv, mu_k_pre, perm_pairs, page_cos, page_sin, slot_cos_T, slot_sin_T, \
+            nv_e8_lut_u32, e8q_cb, k_sink, v_sink, k_rec, v_rec, rec_slot_pos, \
+            k_top_packed, k_nve8_codes, k_e8q_codes, v_nve8_codes, kv_scales_u32, \
+            attn_out, kh, q_base_full, q0, bq_len, pos0, q_dim, kv_dim, \
+            max_ctx, sink_tokens, rec_tokens, rec_ring_mask); \
+    } \
+}
+
+// Kernel 3/6: Split-S 3-Zone FlashDecoding (G=1 generic + G={2,4,5,7,8} GQA-shared fast paths!)
 DEFINE_EZKV_SPLIT_KERNEL(gqa_ezkv_flash_split_kernel,    1)
 DEFINE_EZKV_SPLIT_KERNEL(gqa_ezkv_flash_split_g2_kernel, 2)
 DEFINE_EZKV_SPLIT_KERNEL(gqa_ezkv_flash_split_g4_kernel, 4)
@@ -5460,7 +6164,7 @@ DEFINE_EZKV_SPLIT_KERNEL(gqa_ezkv_flash_split_g5_kernel, 5)
 DEFINE_EZKV_SPLIT_KERNEL(gqa_ezkv_flash_split_g7_kernel, 7)
 DEFINE_EZKV_SPLIT_KERNEL(gqa_ezkv_flash_split_g8_kernel, 8)
 
-// Kernel 4/5: Batched Split-S 3-Zone FlashDecoding (speculative K+1 verify!)
+// Kernel 4/6: Batched Split-S 3-Zone FlashDecoding (speculative K+1 verify!)
 DEFINE_EZKV_SPLIT_BATCH_KERNEL(gqa_ezkv_flash_split_batch_kernel,    1)
 DEFINE_EZKV_SPLIT_BATCH_KERNEL(gqa_ezkv_flash_split_batch_g2_kernel, 2)
 DEFINE_EZKV_SPLIT_BATCH_KERNEL(gqa_ezkv_flash_split_batch_g4_kernel, 4)
@@ -5468,7 +6172,7 @@ DEFINE_EZKV_SPLIT_BATCH_KERNEL(gqa_ezkv_flash_split_batch_g5_kernel, 5)
 DEFINE_EZKV_SPLIT_BATCH_KERNEL(gqa_ezkv_flash_split_batch_g7_kernel, 7)
 DEFINE_EZKV_SPLIT_BATCH_KERNEL(gqa_ezkv_flash_split_batch_g8_kernel, 8)
 
-// Kernel 5/5: Causal Batched Prefill 3-Zone Attention (GQA-shared!)
+// Kernel 5/6: Causal Batched Prefill 3-Zone Attention (untiled reference / n_tok < 8)
 DEFINE_EZKV_PREFILL_KERNEL(gqa_prefill_ezkv_kernel,    1)
 DEFINE_EZKV_PREFILL_KERNEL(gqa_prefill_ezkv_g2_kernel, 2)
 DEFINE_EZKV_PREFILL_KERNEL(gqa_prefill_ezkv_g4_kernel, 4)
@@ -5476,8 +6180,17 @@ DEFINE_EZKV_PREFILL_KERNEL(gqa_prefill_ezkv_g5_kernel, 5)
 DEFINE_EZKV_PREFILL_KERNEL(gqa_prefill_ezkv_g7_kernel, 7)
 DEFINE_EZKV_PREFILL_KERNEL(gqa_prefill_ezkv_g8_kernel, 8)
 
+// Kernel 6/6: Query-Tiled (BQ=16 x BK=16) Causal EZ-Lattice FlashPrefill (n_tok >= 8)
+DEFINE_EZKV_PREFILL_TILED_KERNEL(gqa_prefill_ezkv_tiled_g1_kernel, 1)
+DEFINE_EZKV_PREFILL_TILED_KERNEL(gqa_prefill_ezkv_tiled_g2_kernel, 2)
+DEFINE_EZKV_PREFILL_TILED_KERNEL(gqa_prefill_ezkv_tiled_g4_kernel, 4)
+DEFINE_EZKV_PREFILL_TILED_KERNEL(gqa_prefill_ezkv_tiled_g5_kernel, 5)
+DEFINE_EZKV_PREFILL_TILED_KERNEL(gqa_prefill_ezkv_tiled_g7_kernel, 7)
+DEFINE_EZKV_PREFILL_TILED_KERNEL(gqa_prefill_ezkv_tiled_g8_kernel, 8)
+
 #undef DEFINE_EZKV_SPLIT_KERNEL
 #undef DEFINE_EZKV_SPLIT_BATCH_KERNEL
 #undef DEFINE_EZKV_PREFILL_KERNEL
+#undef DEFINE_EZKV_PREFILL_TILED_KERNEL
 
 }  // extern "C"

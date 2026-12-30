@@ -592,36 +592,66 @@ public:
             const char* s_name = "gqa_ezkv_flash_split_kernel";
             const char* sb_name = "gqa_ezkv_flash_split_batch_kernel";
             const char* p_name = "gqa_prefill_ezkv_kernel";
+            const char* pt_name = "gqa_prefill_ezkv_tiled_g1_kernel";
             ez_grid_x_ = num_q_heads_;
+            ez_tiled_grid_z_ = 1;
+            int g_cta_max = 1;
             if (gqa_rep == 2) {
                 s_name = "gqa_ezkv_flash_split_g2_kernel";
                 sb_name = "gqa_ezkv_flash_split_batch_g2_kernel";
                 p_name = "gqa_prefill_ezkv_g2_kernel";
+                pt_name = "gqa_prefill_ezkv_tiled_g2_kernel";
                 ez_grid_x_ = num_kv_heads_;
+                g_cta_max = 2;
             } else if (gqa_rep == 4) {
                 s_name = "gqa_ezkv_flash_split_g4_kernel";
                 sb_name = "gqa_ezkv_flash_split_batch_g4_kernel";
                 p_name = "gqa_prefill_ezkv_g4_kernel";
+                pt_name = "gqa_prefill_ezkv_tiled_g4_kernel";
                 ez_grid_x_ = num_kv_heads_;
+                g_cta_max = 4;
             } else if (gqa_rep == 5) {
                 s_name = "gqa_ezkv_flash_split_g5_kernel";
                 sb_name = "gqa_ezkv_flash_split_batch_g5_kernel";
                 p_name = "gqa_prefill_ezkv_g5_kernel";
+                pt_name = "gqa_prefill_ezkv_tiled_g5_kernel";
                 ez_grid_x_ = num_kv_heads_;
+                g_cta_max = 5;
             } else if (gqa_rep == 7) {
                 s_name = "gqa_ezkv_flash_split_g7_kernel";
                 sb_name = "gqa_ezkv_flash_split_batch_g7_kernel";
                 p_name = "gqa_prefill_ezkv_g7_kernel";
+                pt_name = "gqa_prefill_ezkv_tiled_g7_kernel";
                 ez_grid_x_ = num_kv_heads_;
+                ez_tiled_grid_z_ = 2;
+                g_cta_max = 4;
             } else if (gqa_rep == 8) {
                 s_name = "gqa_ezkv_flash_split_g8_kernel";
                 sb_name = "gqa_ezkv_flash_split_batch_g8_kernel";
                 p_name = "gqa_prefill_ezkv_g8_kernel";
+                pt_name = "gqa_prefill_ezkv_tiled_g8_kernel";
                 ez_grid_x_ = num_kv_heads_;
+                ez_tiled_grid_z_ = 2;
+                g_cta_max = 4;
             }
+            ez_tiled_dyn_smem_ = static_cast<unsigned int>(g_cta_max * 16 * 128 * sizeof(float));
             get_fn(fn_ezkv_flash_split_, s_name);
             get_fn(fn_ezkv_flash_split_batch_, sb_name);
             get_fn(fn_prefill_ezkv_, p_name);
+            get_fn(fn_prefill_ezkv_tiled_, pt_name);
+#ifdef _WIN32
+            {
+                char env_buf[64]{};
+                DWORD env_n = GetEnvironmentVariableA("SPHERELUT_EZKV_PREFILL_UNTILED", env_buf, static_cast<DWORD>(sizeof(env_buf)));
+                if (env_n > 0 && env_n < sizeof(env_buf) && std::string(env_buf, env_n) != "0") {
+                    ez_prefill_untiled_ = true;
+                }
+            }
+#else
+            if (const char* env_u = std::getenv("SPHERELUT_EZKV_PREFILL_UNTILED"); env_u && env_u[0] && std::string(env_u) != "0") {
+                ez_prefill_untiled_ = true;
+            }
+#endif
         }
         get_fn(fn_lm_head_bf16_, "lm_head_bf16_gemv_kernel");
         get_fn(fn_lm_head_bf16_batch_, "lm_head_bf16_batch_kernel");
@@ -642,6 +672,8 @@ public:
             (void)cu_.cuFuncSetAttribute(fn_ezkv_flash_split_, 9, 100);
             (void)cu_.cuFuncSetAttribute(fn_ezkv_flash_split_batch_, 9, 100);
             (void)cu_.cuFuncSetAttribute(fn_prefill_ezkv_, 9, 100);
+            (void)cu_.cuFuncSetAttribute(fn_prefill_ezkv_tiled_, 8, static_cast<int>(ez_tiled_dyn_smem_));
+            (void)cu_.cuFuncSetAttribute(fn_prefill_ezkv_tiled_, 9, 100);
         }
 
         // 4. Keep embed_tokens on host (saves 1.015 GiB VRAM on 7B; 14 KiB H2D/tok takes ~2 us!)
@@ -2219,8 +2251,14 @@ private:
                           &k1_l, &k2_l, &k3_l, &v2_l, &sc_l,
                           &d_attn_out_, &pos0, &BT, &num_q_heads_, &num_kv_heads_, &max_ctx_,
                           &ez_sink_tokens_, &ez_rec_tokens_, &ez_rec_ring_mask_};
-            cu_check(cu_.cuLaunchKernel(fn_prefill_ezkv_, ez_grid_x_, BT, 1,
-                                        128, 1, 1, 0, stream_, pa, nullptr), "prefill_ezkv");
+            if (BT >= 8 && !ez_prefill_untiled_) {
+                int q_tiles = (BT + 15) / 16;
+                cu_check(cu_.cuLaunchKernel(fn_prefill_ezkv_tiled_, ez_grid_x_, q_tiles, ez_tiled_grid_z_,
+                                            256, 1, 1, ez_tiled_dyn_smem_, stream_, pa, nullptr), "prefill_ezkv_tiled");
+            } else {
+                cu_check(cu_.cuLaunchKernel(fn_prefill_ezkv_, ez_grid_x_, BT, 1,
+                                            128, 1, 1, 0, stream_, pa, nullptr), "prefill_ezkv");
+            }
         }
     }
 
@@ -2788,6 +2826,10 @@ private:
     CUfunction fn_ezkv_flash_split_ = nullptr;
     CUfunction fn_ezkv_flash_split_batch_ = nullptr;
     CUfunction fn_prefill_ezkv_ = nullptr;
+    CUfunction fn_prefill_ezkv_tiled_ = nullptr;
+    int ez_tiled_grid_z_ = 1;
+    unsigned int ez_tiled_dyn_smem_ = 0;
+    bool ez_prefill_untiled_ = false;
     CUfunction fn_lm_head_bf16_ = nullptr;
     CUfunction fn_lm_head_bf16_batch_ = nullptr;
     CUfunction fn_argmax_batch_ = nullptr;
