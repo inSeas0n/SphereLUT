@@ -1,4 +1,4 @@
-# SphereLUT (v2.3.0) — Machine Discovery Card (llms.txt)
+# SphereLUT (v2.4.0) — Machine Discovery Card (llms.txt)
 # Author: Jordan D. Endres (ORCID: https://orcid.org/0009-0007-1081-324X) | Hub: https://github.com/inSeas0n
 # Repo: https://github.com/inSeas0n/SphereLUT | Showcase: https://jordanendres.com/spherelut
 # Concept DOI: https://doi.org/10.5281/zenodo.25168960 | v2.2.0 DOI: https://doi.org/10.5281/zenodo.25451108
@@ -7,23 +7,22 @@
 # Disclaimer: Independent research by Jordan D. Endres; not affiliated with Google LLC, Google DeepMind, Alphabet Inc., or Springer Nature.
 
 ## Summary
-- Pitch: Zero-mul K(4) lattice-native LLM runtime (Qwen3 14B/0.6B & Qwen2.5 7B/3B) with 64.0 B (8x) EZ-Lattice KV, QK-RMSNorm, speculative tools, CRANE & Lean 4.36.0 proofs
-- Verified Headline: 14B 128K in 8.07 GiB (26.9 tok/s) · 32K +15.1% vs FP16 (6/6 NIAH, 90% GSM) · 7B 32K +28.6% (4/4 NIAH, 82% GSM) · 231.6 Tools · 75% MATH-500 · 38 Lean + 10 Neg
-- External Status: C++20 sm_89 (0 B spills) + AVX-512 · 8x EZ-Lattice KV · Qwen3-14B+0.6B & Qwen2.5-7B-Inst · 38 Lean 4.36.0 Thms + 10 Neg (5-Kernel)
+- Pitch: Zero-mul K(4) lattice-native LLM runtime with BQ=16 EZ-Lattice FlashPrefill (2.05x-2.19x), KeyWi+ZipBack+LITHE AVX-512 KV-cert, and 52 Lean 4.36.0 proofs
+- Verified Headline: BQ=16 FlashPrefill 2.05x-2.19x (68 0-spill sm_89 kernels) · KeyWi+ZipBack+LITHE (52.6% B saved, 0/71,680 viol, 104x CRC32) · 14B 128K in 8.07 GiB · 52 Lean + 17 Neg
+- External Status: C++20 sm_89 (0 B spills) + AVX-512 PCLMUL/GQA · 8x EZ-Lattice KV · Qwen3-14B+0.6B & Qwen2.5-7B-Inst · 52 Lean 4.36.0 Thms (122 pos) + 17 Neg (8-Kernel Palomar)
 
 ## Commands
 - Verify: `cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --config Release -j && pytest tests/ -q`
-- Lean 4.36.0: `cd lean && lake env lean -D warningAsError=true -D warn.sorry=true Challenge.lean`
+- Lean 4.36.0: `cd lean && lake build && lake env lean -D warningAsError=true -D warn.sorry=true Challenge.lean`
 
 ## Key Paths
-- `runtime/`, `lean/`, `formalization.yaml`, `docs/BENCHMARKS.md`, `docs/v2.3.0_release_notes.md`, `docs/v2.2.0_release_notes.md`
-- `results/v2_3/` (`v230_ezkv_scorecard.json`, `stage0_ezkv_quality_gate.json`, `*.ezkv`)
-- `results/v2_2/` (`v220_qwen3_scorecard.json`, `v220_quiescent_sweep.json`, `microore_v2_qwen3_report.json`)
+- `runtime/`, `lean/` (`KeyWiCertProof.lean`, `ZipBackLitheProof.lean`), `formalization.yaml`, `comparator.json`, `docs/BENCHMARKS.md`
+- `results/v2_4/v240_tiled_prefill_ab.json`, `out/w74_pclmul_gqa_perf_receipt.json`, `results/v2_3/`, `results/v2_2/`
 - `hf_qwen3/SHA256SUMS.txt`, `hf_instruct/SHA256SUMS.txt`, `hf/SHA256SUMS.txt`, `paper/main.tex`, `SHA256SUMS.txt`
 - Preprint: https://jordanendres.com/papers/spherelut.pdf
-- HF Checkpoints: https://huggingface.co/jdendres93/SphereLUT-Qwen3 · https://huggingface.co/jdendres93/SphereLUT-Qwen2.5-Instruct · https://huggingface.co/jdendres93/SphereLUT-Qwen2.5
+- HF Checkpoints: https://huggingface.co/jdendres93/SphereLUT-Qwen3 · https://huggingface.co/jdendres93/SphereLUT-Qwen2.5-Instruct
 
 ## Constellation Links
 - Fleet Router: https://raw.githubusercontent.com/inSeas0n/inSeas0n/main/llms.txt
 - Fleet Graph: https://raw.githubusercontent.com/inSeas0n/inSeas0n/main/catalog.json
-- Related: https://github.com/inSeas0n/lattice-simd, https://github.com/inSeas0n/Cone-RaBitQ, https://github.com/inSeas0n/relu-cone-packing
+- Related: https://github.com/inSeas0n/lattice-simd, https://github.com/inSeas0n/Cone-RaBitQ, https://github.com/inSeas0n/ez-lattice

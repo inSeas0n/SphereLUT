@@ -1,7 +1,7 @@
 {
   "schema_version": "spherelut_v240_tiled_prefill_ab_v1",
   "updated_utc": "2026-12-28T10:31:18.646939+00:00",
-  "cli_bin": "C:\\Antigravity\\SphereLUT-v24-wt\\runtime\\build\\spherelut-cli.exe",
+  "cli_bin": "runtime/build/spherelut-cli",
   "ptx_audit": {
     "nvrtc_rc": 0,
     "compile_rc": 0,
@@ -96,8 +96,8 @@
     }
   },
   "qwen3_14b": {
-    "model_slm": "C:\\Antigravity\\SphereLUT\\results\\v2_2\\ckpt_qwen3_14b_k4_5st_qat\\qwen3_14b_k4_5st_2.56b_qat.slm",
-    "ezkv_sidecar": "C:\\Antigravity\\SphereLUT-v24-wt\\results\\v2_3\\qwen3_14b.ezkv",
+    "model_slm": "results/v2_2/ckpt_qwen3_14b_k4_5st_qat/qwen3_14b_k4_5st_2.56b_qat.slm",
+    "ezkv_sidecar": "results/v2_3/qwen3_14b.ezkv",
     "gqa_rep": 5,
     "context_ab": [
       {
@@ -297,8 +297,8 @@
     }
   },
   "qwen25_7b_instruct": {
-    "model_slm": "C:\\Antigravity\\SphereLUT\\results\\v2_1\\qwen25_7b_instruct_k4_5st_2.56b_qat.slm",
-    "ezkv_sidecar": "C:\\Antigravity\\SphereLUT-v24-wt\\results\\v2_3\\qwen25_7b.ezkv",
+    "model_slm": "results/v2_1/qwen25_7b_instruct_k4_5st_2.56b_qat.slm",
+    "ezkv_sidecar": "results/v2_3/qwen25_7b.ezkv",
     "gqa_rep": 7,
     "context_ab": [
       {

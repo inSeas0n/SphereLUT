@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "spherelut"
-version = "2.3.0"
-description = "SphereLUT & SpecGrammarLUT: Dequantization-free lattice-native LLM runtime (CUDA sm_89 + AVX-512) with 64.0 B 8.000x EZ-Lattice KV-cache, fused QK-RMSNorm, speculative OpenAI tool-calling/JSON-Schema/native <think> CRANE/prefix-cache, Sparse-Logit Group STE QAT, and Lean 4.36.0 proofs"
+version = "2.4.0"
+description = "SphereLUT & SpecGrammarLUT: Dequantization-free lattice-native LLM runtime (CUDA sm_89 query-tiled FlashPrefill + AVX-512 PCLMUL/GQA KeyWi+ZipBack+LITHE KV-cert) with 64.0 B 8.000x EZ-Lattice KV-cache, fused QK-RMSNorm, speculative OpenAI tool-calling/CRANE, and 52 audited Lean 4.36.0 proofs"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 authors = [
