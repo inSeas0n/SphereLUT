@@ -1347,11 +1347,17 @@ CpuAvx512Engine::CpuAvx512Engine(const SlmFile& slm, const RunOptions& opts)
     exact_k4_fwht_ = (hdr_.flags & kFlagExactK4Fwht) != 0;
     max_ctx_ = std::max(64, opts.max_context);
 
-    if (opts.kv_mode != "fp16" && opts.kv_mode != "kvhist20" && opts.kv_mode != "ezlattice") {
-        throw std::runtime_error("Unsupported --kv-mode: " + opts.kv_mode + " (expected fp16, kvhist20, or ezlattice)");
+    if (opts.kv_mode != "fp16" && opts.kv_mode != "kvhist20" && opts.kv_mode != "ezlattice" &&
+        opts.kv_mode != "ezlattice_keywi_zipback" && opts.kv_mode != "ezlattice_keywi_zipback_lithe") {
+        throw std::runtime_error(
+            "Unsupported --kv-mode: " + opts.kv_mode +
+            " (expected fp16, kvhist20, ezlattice, ezlattice_keywi_zipback, or ezlattice_keywi_zipback_lithe)");
     }
     use_kvhist20_ = (opts.kv_mode == "kvhist20");
     use_ezlattice_ = (opts.kv_mode == "ezlattice");
+    use_ezlattice_keywi_zipback_ =
+        (opts.kv_mode == "ezlattice_keywi_zipback" || opts.kv_mode == "ezlattice_keywi_zipback_lithe");
+    use_kv_cert_lithe_ = (opts.kv_mode == "ezlattice_keywi_zipback_lithe");
     if (use_kvhist20_ && !(hdr_.flags & kFlagHasKvHist)) {
         throw std::runtime_error("SLM file does not contain kvhist20 metadata (re-export with --with-kvhist)");
     }
@@ -1364,6 +1370,32 @@ CpuAvx512Engine::CpuAvx512Engine(const SlmFile& slm, const RunOptions& opts)
         ez_rec_tokens_ = (opts.kv_recency >= 0) ? opts.kv_recency : static_cast<int>(ez_calib_.recency_tokens);
         ez_rec_ring_ = ezkv_recency_ring_size(ez_rec_tokens_);
         ez_rec_ring_mask_ = (ez_rec_ring_ > 0) ? (ez_rec_ring_ - 1) : 0;
+    } else if (use_ezlattice_keywi_zipback_) {
+        if (head_dim_ != 128) {
+            throw std::runtime_error("ezlattice_keywi_zipback requires head_dim == 128");
+        }
+        if (!opts.kv_calib_path.empty() || slm.has_ezkv()) {
+            ez_calib_ = EzKvCalibration::resolve(slm, opts.kv_calib_path);
+            ez_sink_tokens_ = (opts.kv_sink >= 0) ? opts.kv_sink : static_cast<int>(ez_calib_.sink_tokens);
+            ez_rec_tokens_ = (opts.kv_recency >= 0) ? opts.kv_recency : 32;
+        } else {
+            ez_calib_.profile_id = kEzKvProfile2_64B;
+            ez_calib_.num_layers = static_cast<uint32_t>(num_layers_);
+            ez_calib_.num_kv_heads = static_cast<uint32_t>(num_kv_heads_);
+            ez_calib_.head_dim = 128u;
+            ez_calib_.sink_tokens = 4u;
+            ez_calib_.recency_tokens = 32u;
+            const size_t lh = static_cast<size_t>(num_layers_) * num_kv_heads_;
+            ez_calib_.mu_k_pre.assign(lh * 128u, 0.0f);
+            ez_calib_.perm_pairs.resize(lh * 64u);
+            for (size_t idx = 0; idx < lh; ++idx) {
+                for (uint8_t j = 0; j < 64u; ++j) ez_calib_.perm_pairs[idx * 64u + j] = j;
+            }
+            ez_calib_.top_pair_count.assign(lh, 8u);
+            ez_calib_.ood_cap_scale.assign(lh, 1e6f);
+            ez_sink_tokens_ = (opts.kv_sink >= 0) ? opts.kv_sink : 4;
+            ez_rec_tokens_ = (opts.kv_recency >= 0) ? opts.kv_recency : 32;
+        }
     }
     use_mips10_ = (opts.head_mode == "mips10");
     if (use_mips10_ && !(hdr_.flags & kFlagHasMips)) {
@@ -1570,7 +1602,7 @@ CpuAvx512Engine::CpuAvx512Engine(const SlmFile& slm, const RunOptions& opts)
 
     // Allocate KV caches
     size_t kv_bytes = 0;
-    if (!use_kvhist20_ && !use_ezlattice_) {
+    if (!use_kvhist20_ && !use_ezlattice_ && !use_ezlattice_keywi_zipback_) {
         size_t kv_elems = static_cast<size_t>(num_layers_) * num_kv_heads_ * max_ctx_ * head_dim_;
         k_cache_fp16_.assign(kv_elems, 0);
         v_cache_fp16_.assign(kv_elems, 0);
@@ -1586,6 +1618,23 @@ CpuAvx512Engine::CpuAvx512Engine(const SlmFile& slm, const RunOptions& opts)
         k_scales_20_.assign(sc_elems, 0);
         v_scales_20_.assign(sc_elems, 0);
         kv_bytes = sink_elems * 4 + code_elems * 2 + sc_elems * 4;
+    } else if (use_ezlattice_keywi_zipback_) {
+        spherelut::kv_cert::CertifiedKvCacheConfig cert_cfg;
+        cert_cfg.num_kv_heads = num_kv_heads_;
+        cert_cfg.head_dim = head_dim_;
+        cert_cfg.max_ctx = max_ctx_;
+        cert_cfg.sink_tokens = ez_sink_tokens_;
+        cert_cfg.recency_tail = ez_rec_tokens_;
+        cert_cfg.tau = kv_cert_tau_;
+        cert_cfg.use_lithe_zero_basis = use_kv_cert_lithe_;
+        cert_cfg.zipback_profile = spherelut::kv_cert::ZipBackProfile::BF16_OR_FP16;
+        kv_cert_layers_.resize(static_cast<size_t>(num_layers_));
+        for (int l = 0; l < num_layers_; ++l) {
+            kv_cert_layers_[static_cast<size_t>(l)].init(cert_cfg);
+            kv_bytes += kv_cert_layers_[static_cast<size_t>(l)].allocated_bytes();
+        }
+        buf_q_rot_cert_.resize(static_cast<size_t>(num_q_heads_) * head_dim_);
+        kv_cert_stats_ = {};
     } else {
         size_t sink_elems = static_cast<size_t>(num_layers_) * num_kv_heads_ * ez_sink_tokens_ * head_dim_;
         size_t rec_elems = static_cast<size_t>(num_layers_) * num_kv_heads_ * ez_rec_ring_ * head_dim_;
@@ -1645,6 +1694,12 @@ void CpuAvx512Engine::reset_kv() {
     cur_pos_ = 0;
     if (use_ezlattice_ && !ez_rec_slot_pos_.empty()) {
         std::fill(ez_rec_slot_pos_.begin(), ez_rec_slot_pos_.end(), -1);
+    }
+    if (use_ezlattice_keywi_zipback_) {
+        for (auto& layer_cache : kv_cert_layers_) {
+            layer_cache.reset();
+        }
+        kv_cert_stats_ = {};
     }
 }
 
@@ -2480,6 +2535,172 @@ void CpuAvx512Engine::attention_step_ezlattice(
     });
 }
 
+void CpuAvx512Engine::attention_step_ezlattice_keywi_zipback(
+    int layer_idx, int pos, const float* q, const float* k, const float* v, float* attn_out
+) {
+    const int half_d = 64;
+    const float* cos_p = rope_cos_.data() + static_cast<size_t>(pos) * half_d;
+    const float* sin_p = rope_sin_.data() + static_cast<size_t>(pos) * half_d;
+    const auto& e8q_cb = ezkv_e8q_codebook();
+    const auto& nve8_lut = ezkv_nve8_lut_u32();
+    const auto& c0 = ezkv_c0_nv_e8();
+
+    auto& layer_cache = kv_cert_layers_[static_cast<size_t>(layer_idx)];
+
+    // 1. Apply RoPE to K, synthesize exact EZ-Lattice2-64B k_hat reconstruction, & append certified KV slot
+    for (int kh = 0; kh < num_kv_heads_; ++kh) {
+        alignas(64) float k_post[128];
+        const float* ks = k + kh * 128;
+        const float* vs = v + kh * 128;
+        for (int i = 0; i < half_d; ++i) {
+            const float x0 = ks[i];
+            const float x1 = ks[i + half_d];
+            k_post[i] = x0 * cos_p[i] - x1 * sin_p[i];
+            k_post[i + half_d] = x1 * cos_p[i] + x0 * sin_p[i];
+        }
+
+        alignas(64) float k_hat[128];
+        if (pos < ez_sink_tokens_) {
+            std::memcpy(k_hat, k_post, sizeof(k_hat));
+        } else {
+            const size_t lh_idx = static_cast<size_t>(layer_idx) * num_kv_heads_ + kh;
+            const float* mu_h = ez_calib_.mu_k_pre.data() + lh_idx * 128;
+            const uint8_t* perm_h = ez_calib_.perm_pairs.data() + lh_idx * 64;
+
+            alignas(64) float mu_rot[128];
+            alignas(64) float k_res[128];
+            for (int i = 0; i < half_d; ++i) {
+                const float ma = mu_h[i];
+                const float mb = mu_h[i + half_d];
+                mu_rot[i] = ma * cos_p[i] - mb * sin_p[i];
+                mu_rot[i + half_d] = mb * cos_p[i] + ma * sin_p[i];
+                k_res[i] = k_post[i] - mu_rot[i];
+                k_res[i + half_d] = k_post[i + half_d] - mu_rot[i + half_d];
+            }
+
+            alignas(64) float zk[128];
+            for (int r = 0; r < 64; ++r) {
+                const int p = static_cast<int>(perm_h[r]);
+                zk[2 * r] = k_res[p];
+                zk[2 * r + 1] = k_res[p + 64];
+            }
+
+            alignas(64) float zk_hat[128];
+
+            // Band K1 (0..15): symmetric INT4 + UE5M3
+            float amax = 1e-6f;
+            for (int i = 0; i < 16; ++i) amax = std::max(amax, std::fabs(zk[i]));
+            const uint8_t sc_k1 = ezkv_f32_to_ue5m3(amax);
+            const float sc_q1 = std::max(ezkv_ue5m3_to_f32(sc_k1), 1e-6f);
+            const float step_k1 = sc_q1 * (1.0f / 7.0f);
+            for (int i = 0; i < 16; ++i) {
+                const float qi = std::clamp(std::floor((zk[i] / sc_q1) * 7.0f + 0.5f), -7.0f, 7.0f);
+                zk_hat[i] = qi * step_k1;
+            }
+
+            // Band K2 (16..63): 6 x 8D bijective NV-E8 + UE5M3
+            float ss_k2 = 0.0f;
+            for (int i = 16; i < 64; ++i) ss_k2 += zk[i] * zk[i];
+            const float rms_k2 = std::max(std::sqrt(ss_k2 / 48.0f), 1e-6f);
+            float num_k2 = 0.0f;
+            float den_k2 = 0.0f;
+            uint16_t k2_codes[6];
+            for (int b = 0; b < 6; ++b) {
+                float xn[8], pt[8];
+                for (int j = 0; j < 8; ++j) xn[j] = zk[16 + b * 8 + j] / rms_k2;
+                k2_codes[b] = ezkv_nv_e8_encode_8(xn, pt);
+                for (int j = 0; j < 8; ++j) {
+                    num_k2 += zk[16 + b * 8 + j] * pt[j];
+                    den_k2 += pt[j] * pt[j];
+                }
+            }
+            const float k2_sc = ezkv_ue5m3_to_f32(
+                ezkv_f32_to_ue5m3((den_k2 > 1e-8f && num_k2 > 0.0f) ? (num_k2 / den_k2) : 0.0f)
+            );
+            for (int b = 0; b < 6; ++b) {
+                const uint32_t pk = nve8_lut[k2_codes[b]];
+                for (int j = 0; j < 8; ++j) {
+                    zk_hat[16 + b * 8 + j] = (0.5f * static_cast<float>(ezkv_s4_unpack(pk, j)) - c0[j]) * k2_sc;
+                }
+            }
+
+            // Band K3 (64..127): 8 x 8D spherical E8Q + UE5M3
+            float num_k3 = 0.0f;
+            float den_k3 = 0.0f;
+            uint8_t k3_codes[8];
+            for (int b = 0; b < 8; ++b) {
+                const float* xb = zk + 64 + b * 8;
+                float best_d = -1e30f;
+                int best_id = 0;
+                for (int cw = 0; cw < 256; ++cw) {
+                    const float* cp = e8q_cb.data() + cw * 8;
+                    const float d = xb[0] * cp[0] + xb[1] * cp[1] + xb[2] * cp[2] + xb[3] * cp[3]
+                                  + xb[4] * cp[4] + xb[5] * cp[5] + xb[6] * cp[6] + xb[7] * cp[7];
+                    if (d > best_d) { best_d = d; best_id = cw; }
+                }
+                k3_codes[b] = static_cast<uint8_t>(best_id);
+                const float* bp = e8q_cb.data() + best_id * 8;
+                for (int j = 0; j < 8; ++j) {
+                    num_k3 += xb[j] * bp[j];
+                    den_k3 += bp[j] * bp[j];
+                }
+            }
+            const float k3_sc = ezkv_ue5m3_to_f32(
+                ezkv_f32_to_ue5m3((den_k3 > 1e-8f && num_k3 > 0.0f) ? (num_k3 / den_k3) : 0.0f)
+            );
+            for (int b = 0; b < 8; ++b) {
+                const float* bp = e8q_cb.data() + static_cast<size_t>(k3_codes[b]) * 8;
+                for (int j = 0; j < 8; ++j) {
+                    zk_hat[64 + b * 8 + j] = bp[j] * k3_sc;
+                }
+            }
+
+            for (int r = 0; r < 64; ++r) {
+                const int p = static_cast<int>(perm_h[r]);
+                k_hat[p] = zk_hat[2 * r] + mu_rot[p];
+                k_hat[p + 64] = zk_hat[2 * r + 1] + mu_rot[p + 64];
+            }
+        }
+
+        layer_cache.append_kv(kh, pos, k_post, k_hat, vs);
+    }
+
+    // 2. Apply RoPE to all Q heads into preallocated scratch buffer
+    for (int qh = 0; qh < num_q_heads_; ++qh) {
+        const float* qs = q + static_cast<size_t>(qh) * 128;
+        float* qd = buf_q_rot_cert_.data() + static_cast<size_t>(qh) * 128;
+        for (int i = 0; i < half_d; ++i) {
+            const float x0 = qs[i];
+            const float x1 = qs[i + half_d];
+            qd[i] = x0 * cos_p[i] - x1 * sin_p[i];
+            qd[i + half_d] = x1 * cos_p[i] + x0 * sin_p[i];
+        }
+    }
+
+    // 3. Execute live multi-head GQA certified attention across KV heads in parallel
+    const int seq_len = pos + 1;
+    std::vector<spherelut::kv_cert::CertifiedKvStepStats> head_stats(static_cast<size_t>(num_kv_heads_));
+    pool_->parallel_for([&](int tid, int nt) {
+        const int kh0 = (num_kv_heads_ * tid) / nt;
+        const int kh1 = (num_kv_heads_ * (tid + 1)) / nt;
+        for (int kh = kh0; kh < kh1; ++kh) {
+            const size_t q_off = static_cast<size_t>(kh) * static_cast<size_t>(gqa_rep_) * 128;
+            layer_cache.attention_step_ezlattice_keywi_zipback(
+                kh,
+                buf_q_rot_cert_.data() + q_off,
+                gqa_rep_,
+                seq_len,
+                kv_cert_tau_,
+                attn_out + q_off,
+                head_stats[static_cast<size_t>(kh)]
+            );
+        }
+    });
+    for (const auto& hs : head_stats) {
+        kv_cert_stats_.merge(hs);
+    }
+}
+
 void CpuAvx512Engine::forward_token_hidden(int32_t token_id, int32_t pos, float* h_out, bool use_draft) {
     if (pos >= max_ctx_) {
         throw std::runtime_error("Context length exceeded max_context=" + std::to_string(max_ctx_));
@@ -2528,7 +2749,9 @@ void CpuAvx512Engine::forward_token_hidden(int32_t token_id, int32_t pos, float*
             }
         }
 
-        if (use_ezlattice_) {
+        if (use_ezlattice_keywi_zipback_) {
+            attention_step_ezlattice_keywi_zipback(l, pos, q_ptr, k_ptr, v_ptr, buf_attn_out_.data());
+        } else if (use_ezlattice_) {
             attention_step_ezlattice(l, pos, q_ptr, k_ptr, v_ptr, buf_attn_out_.data());
         } else if (!use_kvhist20_) {
             attention_step(l, pos, q_ptr, k_ptr, v_ptr, buf_attn_out_.data());
@@ -2650,7 +2873,9 @@ void CpuAvx512Engine::forward_batch_hidden(
                     rmsnorm_avx512(k_ptr + kh * head_dim_, ly.k_norm, k_ptr + kh * head_dim_, head_dim_, hdr_.rms_norm_eps);
                 }
             }
-            if (use_ezlattice_) {
+            if (use_ezlattice_keywi_zipback_) {
+                attention_step_ezlattice_keywi_zipback(l, pos0 + t, q_ptr, k_ptr, v_ptr, a_out);
+            } else if (use_ezlattice_) {
                 attention_step_ezlattice(l, pos0 + t, q_ptr, k_ptr, v_ptr, a_out);
             } else if (!use_kvhist20_) {
                 attention_step(l, pos0 + t, q_ptr, k_ptr, v_ptr, a_out);
@@ -3412,7 +3637,7 @@ void CpuAvx512Engine::seed_kv_for_bench(int target_len) {
         forward_token_hidden((151644 + p) % vocab_size_, p, h_tmp.data());
     }
     if (target_len > seed_n) {
-        if (!use_kvhist20_ && !use_ezlattice_) {
+        if (!use_kvhist20_ && !use_ezlattice_ && !use_ezlattice_keywi_zipback_) {
             const size_t l_str = static_cast<size_t>(num_kv_heads_) * max_ctx_ * head_dim_;
             const size_t h_str = static_cast<size_t>(max_ctx_) * head_dim_;
             for (int l = 0; l < num_layers_; ++l) {
@@ -3469,6 +3694,18 @@ void CpuAvx512Engine::seed_kv_for_bench(int target_len) {
                 std::fill(ez_rec_slot_pos_.begin(), ez_rec_slot_pos_.end(), -1);
                 int r_lo = std::max(ez_sink_tokens_, target_len - ez_rec_tokens_);
                 for (int p = r_lo; p < target_len; ++p) ez_rec_slot_pos_[p & ez_rec_ring_mask_] = p;
+            }
+        } else if (use_ezlattice_keywi_zipback_) {
+            const int src_lo = std::min(ez_sink_tokens_, seed_n - 1);
+            const int src_span = std::max(1, seed_n - src_lo);
+            for (int l = 0; l < num_layers_; ++l) {
+                auto& layer_cache = kv_cert_layers_[static_cast<size_t>(l)];
+                for (int kh = 0; kh < num_kv_heads_; ++kh) {
+                    for (int p = seed_n; p < target_len; ++p) {
+                        const int src_p = src_lo + ((p - seed_n) % src_span);
+                        layer_cache.copy_slot(kh, src_p, p);
+                    }
+                }
             }
         } else {
             const int G = head_dim_ / 8;

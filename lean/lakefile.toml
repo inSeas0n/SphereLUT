@@ -1,6 +1,6 @@
 name = "lattice_llm_proofs"
 version = "0.1.0"
-defaultTargets = ["DualBentK4Proof", "RmsRescalingProof", "SpecGrammarProof", "QkNormRotationProof", "EzKvFusionProof", "SphereLUT", "Challenge"]
+defaultTargets = ["DualBentK4Proof", "RmsRescalingProof", "SpecGrammarProof", "QkNormRotationProof", "EzKvFusionProof", "KeyWiCertProof", "ZipBackLitheProof", "SphereLUT", "Challenge"]
 
 [[lean_lib]]
 name = "DualBentK4Proof"
@@ -16,6 +16,12 @@ name = "QkNormRotationProof"
 
 [[lean_lib]]
 name = "EzKvFusionProof"
+
+[[lean_lib]]
+name = "KeyWiCertProof"
+
+[[lean_lib]]
+name = "ZipBackLitheProof"
 
 [[lean_lib]]
 name = "SphereLUT"

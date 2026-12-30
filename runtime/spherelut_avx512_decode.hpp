@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slm_format.hpp"
+#include "spherelut_avx512_kv_cert.hpp"
 #include "spherelut_engine.hpp"
 
 #include <atomic>
@@ -154,6 +155,12 @@ public:
     const std::string& kv_mode() const override { return opts_.kv_mode; }
     EngineStats stats() const override { return stats_; }
 
+    // SphereLUT v2.4 Certified KV (KeyWi-24 + ZipBack + LITHE) controls & telemetry
+    const spherelut::kv_cert::CertifiedKvStepStats& kv_cert_stats() const { return kv_cert_stats_; }
+    void reset_kv_cert_stats() { kv_cert_stats_ = {}; }
+    void set_kv_cert_tau(float tau) { kv_cert_tau_ = tau; }
+    float kv_cert_tau() const { return kv_cert_tau_; }
+
 private:
     void forward_token_hidden(int32_t token_id, int32_t pos, float* h_out, bool use_draft = false);
     void forward_batch_hidden(const int32_t* token_ids, int BT, int32_t pos0, float* h_last_out,
@@ -167,6 +174,7 @@ private:
     void attention_step(int layer_idx, int pos, const float* q, const float* k, const float* v, float* attn_out);
     void attention_step_kvhist20(int layer_idx, int pos, const float* q, const float* k_nobias, const float* v, float* attn_out);
     void attention_step_ezlattice(int layer_idx, int pos, const float* q, const float* k, const float* v, float* attn_out);
+    void attention_step_ezlattice_keywi_zipback(int layer_idx, int pos, const float* q, const float* k, const float* v, float* attn_out);
 
     const SlmFile& slm_;
     RunOptions opts_;
@@ -188,6 +196,8 @@ private:
     bool exact_k4_fwht_ = false;
     bool use_kvhist20_ = false;
     bool use_ezlattice_ = false;
+    bool use_ezlattice_keywi_zipback_ = false;
+    bool use_kv_cert_lithe_ = false;
     bool use_mips10_ = false;
     bool draft_use_mips10_ = false;
     int lut_mode_id_ = 0;  // 0=fp32 (exact), 1=i16 (VPERMI2W), 2=i8 (VPERMI2B)
@@ -253,6 +263,12 @@ private:
     std::vector<uint8_t> ez_k_e8q_;
     std::vector<uint16_t> ez_v_nve8_;
     std::vector<uint32_t> ez_kv_scales_;
+
+    // SphereLUT v2.4 Certified KV (KeyWi-24 + ZipBack + LITHE) per-layer caches
+    float kv_cert_tau_ = 0.45f;
+    std::vector<spherelut::kv_cert::CertifiedKvLayerCache> kv_cert_layers_;
+    std::vector<float> buf_q_rot_cert_;
+    spherelut::kv_cert::CertifiedKvStepStats kv_cert_stats_{};
 
     // Scratch activation buffers (aligned, zero per-token heap allocations!)
     std::vector<float> buf_h_;

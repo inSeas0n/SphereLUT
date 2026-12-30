@@ -7,13 +7,14 @@ import SphereLUT
 convention (Pure `Init`-only Lean 4.36.0, `0` Mathlib):
 - Each definitional `example` shows by `rfl` or `Iff.rfl` how every core definition and predicate
   used by the main theorems unfolds into primitive Lean `Init` types (`Nat`, `Int`, `Bool`, `List`).
-- Each theorem `example` restates all 38 core paper theorems across `DualBentK4Proof` (6 theorems),
+- Each theorem `example` restates all 51 core paper theorems across `DualBentK4Proof` (6 theorems),
   `RmsRescalingProof` (5 theorems), `SpecGrammarProof` (18 theorems covering T1–T5b and T6b),
-  `QkNormRotationProof` (3 theorems covering T6a), and `EzKvFusionProof` (6 theorems covering T7a–T7c)
-  with their full un-abbreviated types.
+  `QkNormRotationProof` (3 theorems covering T6a), `EzKvFusionProof` (6 theorems covering T7a–T7c),
+  `KeyWiCertProof` (6 theorems covering T8a–T8e), and `ZipBackLitheProof` (7 theorems covering
+  T9a–T9d) with their full un-abbreviated types.
 - Every `#guard_msgs` block pins the exact live axiom footprint of its audited theorem strictly
-  within standard Lean core axioms (`⊆ {propext, Classical.choice, Quot.sound}`; `20/38` strictly
-  `⊆ {propext, Quot.sound}`, `3/38` zero-axiom, `0` `sorryAx`, `0` `Lean.ofReduceBool`,
+  within standard Lean core axioms (`⊆ {propext, Classical.choice, Quot.sound}`; `31/51` strictly
+  `⊆ {propext, Quot.sound}`, `5/51` zero-axiom, `0` `sorryAx`, `0` `Lean.ofReduceBool`,
   `0` `Lean.trustCompiler`, `0` custom axioms).
 -/
 
@@ -22,6 +23,7 @@ open RmsRescaling
 open SpecGrammarLUT
 open QkNormRotation
 open EzKvFusion
+open KeyWiCert
 
 namespace SphereLUT.Challenge
 
@@ -780,5 +782,270 @@ example (π : Nat → Nat) (c s γA γB μA μB kA1 kB1 kA2 kB2 : Nat → Int)
 /-- info: 'EzKvFusion.non_vacuity_ezkv_witness' does not depend on any axioms -/
 #guard_msgs (whitespace := lax) in
 #print axioms EzKvFusion.non_vacuity_ezkv_witness
+
+/-! ## Theorem Family T8 (`KeyWiCertProof`: 6 Theorems, Strictly Standard Core `<= {propext, Classical.choice, Quot.sound}`) -/
+
+example (f : Nat → Int) : KeyWiCert.sumN f 0 = 0 := rfl
+
+example (f : Nat → Int) (n : Nat) : KeyWiCert.sumN f (n + 1) = KeyWiCert.sumN f n + f n := rfl
+
+example (x : Int) : KeyWiCert.absInt x = if x < 0 then -x else x := rfl
+
+example (n : Nat) (a b : Nat → Int) :
+    KeyWiCert.dotN n a b = KeyWiCert.sumN (fun i => a i * b i) n := rfl
+
+example (n : Nat) (a : Nat → Int) :
+    KeyWiCert.l1NormN n a = KeyWiCert.sumN (fun i => KeyWiCert.absInt (a i)) n := rfl
+
+example (n : Nat) (a : Nat → Int) :
+    KeyWiCert.sqNormN n a = KeyWiCert.dotN n a a := rfl
+
+example (m : Nat) (D : Nat → Nat → Int) (x : Nat → Int) :
+    KeyWiCert.recon m D x = fun j => KeyWiCert.sumN (fun i => D j i * x i) m := rfl
+
+example (d : Nat) (D : Nat → Nat → Int) (v : Nat → Int) :
+    KeyWiCert.projT d D v = fun i => KeyWiCert.sumN (fun j => D j i * v j) d := rfl
+
+example (v : Int × Int) : KeyWiCert.pairJ v = (-v.2, v.1) := rfl
+
+example (c s : Int) (v : Int × Int) :
+    KeyWiCert.pairRope c s v = (c * v.1 - s * v.2, s * v.1 + c * v.2) := rfl
+
+example (α β : Int) (u w : Int × Int) :
+    KeyWiCert.pairLinComb α β u w = (α * u.1 + β * w.1, α * u.2 + β * w.2) := rfl
+
+example (d m : Nat) (D : Nat → Nat → Int)
+    (q e c_hat delta r_orth : Nat → Int)
+    (he : ∀ j, j < d → e j = KeyWiCert.recon m D (KeyWiCert.vecAdd c_hat delta) j + r_orth j) :
+    let u := KeyWiCert.projT d D q
+    let q_orth := KeyWiCert.vecSub q (KeyWiCert.recon m D u)
+    let proj_r := KeyWiCert.projT d D r_orth
+    KeyWiCert.dotN d q e
+    = KeyWiCert.dotN m u c_hat + KeyWiCert.dotN m u delta
+      + KeyWiCert.dotN d q_orth r_orth + KeyWiCert.dotN m u proj_r :=
+  KeyWiCert.keywi_ortho_decomp_exact d m D q e c_hat delta r_orth he
+
+example (m : Nat) (u delta : Nat → Int) (delta_inf : Int)
+    (h_bound : ∀ i, i < m → KeyWiCert.absInt (delta i) ≤ delta_inf) :
+    KeyWiCert.absInt (KeyWiCert.dotN m u delta) ≤ KeyWiCert.l1NormN m u * delta_inf :=
+  KeyWiCert.keywi_l1_rounding_bound_sound m u delta delta_inf h_bound
+
+example (n : Nat) (a b : Nat → Int) :
+    KeyWiCert.dotN n a b * KeyWiCert.dotN n a b ≤ KeyWiCert.sqNormN n a * KeyWiCert.sqNormN n b :=
+  KeyWiCert.keywi_cauchy_schwarz_sq_bound n a b
+
+example (d m : Nat) (D : Nat → Nat → Int)
+    (q k k_hat c_hat delta r_orth : Nat → Int)
+    (eps_round eps_orth eps_fp tau : Int)
+    (he : ∀ j, j < d → KeyWiCert.vecSub k k_hat j = KeyWiCert.recon m D (KeyWiCert.vecAdd c_hat delta) j + r_orth j)
+    (h_round : KeyWiCert.absInt (KeyWiCert.dotN m (KeyWiCert.projT d D q) delta) ≤ eps_round)
+    (h_orth : KeyWiCert.absInt (KeyWiCert.dotN d (KeyWiCert.vecSub q (KeyWiCert.recon m D (KeyWiCert.projT d D q))) r_orth) ≤ eps_orth)
+    (h_fp : KeyWiCert.absInt (KeyWiCert.dotN m (KeyWiCert.projT d D q) (KeyWiCert.projT d D r_orth)) ≤ eps_fp)
+    (h_gate : eps_round + eps_orth + eps_fp ≤ tau) :
+    let true_logit := KeyWiCert.dotN d q k
+    let corrected_logit := KeyWiCert.dotN d q k_hat + KeyWiCert.dotN m (KeyWiCert.projT d D q) c_hat
+    KeyWiCert.absInt (true_logit - corrected_logit) ≤ tau :=
+  KeyWiCert.keywi_skip_soundness_gate d m D q k k_hat c_hat delta r_orth eps_round eps_orth eps_fp tau he h_round h_orth h_fp h_gate
+
+example (p : Nat)
+    (S : Nat → (Int × Int) → Prop)
+    (h_lin : ∀ j α β u w, S j u → S j w → S j (KeyWiCert.pairLinComb α β u w))
+    (h_J : ∀ j u, S j u → S j (KeyWiCert.pairJ u))
+    (c s xA xB : Nat → Int) :
+    (∀ j, (KeyWiCert.ropeA c s xA xB j, KeyWiCert.ropeB c s xA xB j)
+        = KeyWiCert.pairLinComb (c j) (s j) (xA j, xB j) (KeyWiCert.pairJ (xA j, xB j)))
+    ∧ (∀ (v : Int × Int) (cj sj : Int), KeyWiCert.pairRope cj sj v = KeyWiCert.pairLinComb cj sj v (KeyWiCert.pairJ v))
+    ∧ ((∀ j, j < p → S j (xA j, xB j)) →
+        (∀ j, j < p → S j (KeyWiCert.ropeA c s xA xB j, KeyWiCert.ropeB c s xA xB j))) :=
+  KeyWiCert.keywi_rope_phase_closed_invariance p S h_lin h_J c s xA xB
+
+example :
+    let D : Nat → Nat → Int := fun j i => if j = i then 1 else 0
+    let k_hat : Nat → Int := fun j => match j with | 0 => 2 | 1 => -1 | 2 => 3 | _ => 4
+    let c_hat : Nat → Int := fun i => if i = 0 then 3 else -2
+    let delta : Nat → Int := fun i => if i = 0 then 1 else -1
+    let r_orth : Nat → Int := fun j => match j with | 0 => 0 | 1 => 0 | 2 => 2 | _ => -1
+    let e : Nat → Int := KeyWiCert.vecAdd (KeyWiCert.recon 2 D (KeyWiCert.vecAdd c_hat delta)) r_orth
+    let k : Nat → Int := KeyWiCert.vecAdd k_hat e
+    let q : Nat → Int := fun j => match j with | 0 => 2 | 1 => 1 | 2 => 1 | _ => -2
+    let u := KeyWiCert.projT 4 D q
+    let q_orth := KeyWiCert.vecSub q (KeyWiCert.recon 2 D u)
+    let proj_r := KeyWiCert.projT 4 D r_orth
+    KeyWiCert.dotN 4 q e = KeyWiCert.dotN 2 u c_hat + KeyWiCert.dotN 2 u delta + KeyWiCert.dotN 4 q_orth r_orth + KeyWiCert.dotN 2 u proj_r
+    ∧ KeyWiCert.absInt (KeyWiCert.dotN 2 u delta) ≤ KeyWiCert.l1NormN 2 u * 1
+    ∧ KeyWiCert.dotN 4 q_orth r_orth * KeyWiCert.dotN 4 q_orth r_orth ≤ KeyWiCert.sqNormN 4 q_orth * KeyWiCert.sqNormN 4 r_orth
+    ∧ KeyWiCert.absInt (KeyWiCert.dotN 4 q k - (KeyWiCert.dotN 4 q k_hat + KeyWiCert.dotN 2 u c_hat)) ≤ 8
+    ∧ KeyWiCert.pairRope 3 4 (2, -1) = KeyWiCert.pairLinComb 3 4 (2, -1) (KeyWiCert.pairJ (2, -1)) :=
+  KeyWiCert.keywi_concrete_non_vacuity_witness
+
+/-- info: 'KeyWiCert.keywi_ortho_decomp_exact' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms KeyWiCert.keywi_ortho_decomp_exact
+
+/-- info: 'KeyWiCert.keywi_l1_rounding_bound_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms KeyWiCert.keywi_l1_rounding_bound_sound
+
+/-- info: 'KeyWiCert.keywi_cauchy_schwarz_sq_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms KeyWiCert.keywi_cauchy_schwarz_sq_bound
+
+/-- info: 'KeyWiCert.keywi_skip_soundness_gate' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms KeyWiCert.keywi_skip_soundness_gate
+
+/-- info: 'KeyWiCert.keywi_rope_phase_closed_invariance' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms KeyWiCert.keywi_rope_phase_closed_invariance
+
+/-- info: 'KeyWiCert.keywi_concrete_non_vacuity_witness' does not depend on any axioms -/
+#guard_msgs (whitespace := lax) in
+#print axioms KeyWiCert.keywi_concrete_non_vacuity_witness
+
+/-! ## Theorem Family T9 (`ZipBackLitheProof`: 7 Theorems, Strictly Constructive `<= {propext, Quot.sound}`, Zero-Axiom Witness) -/
+
+example (k k_hat : UInt16) : ZipBackLithe.zipbackXorEncode k k_hat = k ^^^ k_hat := rfl
+
+example (res k_hat : UInt16) : ZipBackLithe.zipbackXorDecode res k_hat = res ^^^ k_hat := rfl
+
+example (x : UInt16) : ZipBackLithe.zipbackHiPlane x = x >>> 8 := rfl
+
+example (x : UInt16) : ZipBackLithe.zipbackLoPlane x = x &&& 0x00FF := rfl
+
+example (hi lo : UInt16) : ZipBackLithe.zipbackRecombinePlanes hi lo = (hi <<< 8) ||| lo := rfl
+
+example (k k_hat : UInt16) :
+    ZipBackLithe.zipbackFallbackLane k k_hat =
+      ZipBackLithe.zipbackXorDecode
+        (ZipBackLithe.zipbackRecombinePlanes
+          (ZipBackLithe.zipbackHiPlane (ZipBackLithe.zipbackXorEncode k k_hat))
+          (ZipBackLithe.zipbackLoPlane (ZipBackLithe.zipbackXorEncode k k_hat)))
+        k_hat := rfl
+
+example (i j : Nat) : ZipBackLithe.hadamard 0 i j = 1 := rfl
+
+example (n : Nat) (s : Nat → Int) :
+    ZipBackLithe.IsSignVec n s ↔ ∀ i, i < n → s i * s i = 1 := Iff.rfl
+
+example (k : Nat) (sL sR : Nat → Int) (r c : Nat) :
+    ZipBackLithe.signedHadamard k sL sR r c = sL r * ZipBackLithe.hadamard k r c * sR c := rfl
+
+example (half : Nat) (x : Nat → Int) (r : Nat) :
+    ZipBackLithe.rotateHalf half x r = if r < half then -x (r + half) else x (r - half) := rfl
+
+example (n : Nat) (M : Nat → Nat → Int) (x : Nat → Int) :
+    ZipBackLithe.matVec n M x = fun r => KeyWiCert.sumN (fun c => M r c * x c) n := rfl
+
+example (d m : Nat) (D : Nat → Nat → Int)
+    (q k_hat c_hat k_rec : Nat → Int) (eps_total tau : Int) :
+    ZipBackLithe.fusedLogit d m D q k_hat c_hat k_rec eps_total tau =
+      if eps_total ≤ tau then
+        KeyWiCert.dotN d q k_hat + KeyWiCert.dotN m (KeyWiCert.projT d D q) c_hat
+      else
+        KeyWiCert.dotN d q k_rec := rfl
+
+example (k k_hat : UInt16) :
+    ((k ^^^ k_hat) ^^^ k_hat) = k :=
+  ZipBackLithe.zipback_xor_residual_roundtrip_exact k k_hat
+
+example (x : UInt16) :
+    let hi := ZipBackLithe.zipbackHiPlane x
+    let lo := ZipBackLithe.zipbackLoPlane x
+    ((hi <<< 8) ||| lo) = x :=
+  ZipBackLithe.zipback_bitplane_split_exact x
+
+example (k k_hat : UInt16) :
+    ZipBackLithe.zipbackFallbackLane k k_hat = k :=
+  ZipBackLithe.zipback_fallback_lane_exact k k_hat
+
+example (k i j : Nat) (hi : i < 2 ^ k) (hj : j < 2 ^ k) :
+    KeyWiCert.sumN (fun r => ZipBackLithe.hadamard k r i * ZipBackLithe.hadamard k r j) (2 ^ k)
+    = if i = j then Int.ofNat (2 ^ k) else 0 :=
+  ZipBackLithe.lithe_hadamard_ortho_exact k i j hi hj
+
+example (k : Nat) (sL sR : Nat → Int)
+    (hsL : ZipBackLithe.IsSignVec (2 ^ k) sL) (hsR : ZipBackLithe.IsSignVec (2 ^ k) sR) :
+    (∀ i j, i < 2 ^ k → j < 2 ^ k →
+      KeyWiCert.sumN (fun r => ZipBackLithe.signedHadamard k sL sR r i * ZipBackLithe.signedHadamard k sL sR r j) (2 ^ k)
+      = if i = j then Int.ofNat (2 ^ k) else 0)
+    ∧ (∀ i j, i < 2 * 2 ^ k → j < 2 * 2 ^ k →
+      KeyWiCert.sumN (fun r => ZipBackLithe.twinSignedHadamard k sL sR r i * ZipBackLithe.twinSignedHadamard k sL sR r j) (2 * 2 ^ k)
+      = if i = j then Int.ofNat (2 ^ k) else 0)
+    ∧ (∀ (x : Nat → Int) (r : Nat), r < 2 * 2 ^ k →
+      ZipBackLithe.matVec (2 * 2 ^ k) (ZipBackLithe.twinSignedHadamard k sL sR) (ZipBackLithe.rotateHalf (2 ^ k) x) r
+      = ZipBackLithe.rotateHalf (2 ^ k) (ZipBackLithe.matVec (2 * 2 ^ k) (ZipBackLithe.twinSignedHadamard k sL sR) x) r) :=
+  ZipBackLithe.lithe_twin_sign_ortho_exact k sL sR hsL hsR
+
+example (d m : Nat) (D : Nat → Nat → Int)
+    (q k k_hat c_hat delta r_orth : Nat → Int)
+    (decodeU16 : UInt16 → Int)
+    (k_u16 k_hat_u16 : Nat → UInt16)
+    (eps_round eps_orth eps_fp tau : Int)
+    (he : ∀ j, j < d → KeyWiCert.vecSub k k_hat j = KeyWiCert.recon m D (KeyWiCert.vecAdd c_hat delta) j + r_orth j)
+    (h_round : KeyWiCert.absInt (KeyWiCert.dotN m (KeyWiCert.projT d D q) delta) ≤ eps_round)
+    (h_orth : KeyWiCert.absInt (KeyWiCert.dotN d (KeyWiCert.vecSub q (KeyWiCert.recon m D (KeyWiCert.projT d D q))) r_orth) ≤ eps_orth)
+    (h_fp : KeyWiCert.absInt (KeyWiCert.dotN m (KeyWiCert.projT d D q) (KeyWiCert.projT d D r_orth)) ≤ eps_fp)
+    (h_tau : 0 ≤ tau)
+    (hk_bits : ∀ j, j < d → k j = decodeU16 (k_u16 j)) :
+    let eps_total := eps_round + eps_orth + eps_fp
+    let k_rec : Nat → Int := fun j => decodeU16 (ZipBackLithe.zipbackFallbackLane (k_u16 j) (k_hat_u16 j))
+    (∀ j, j < d → k_rec j = k j)
+    ∧ KeyWiCert.absInt (KeyWiCert.dotN d q k - ZipBackLithe.fusedLogit d m D q k_hat c_hat k_rec eps_total tau) ≤ tau :=
+  ZipBackLithe.fused_keywi_zipback_soundness_gate d m D q k k_hat c_hat delta r_orth decodeU16 k_u16 k_hat_u16 eps_round eps_orth eps_fp tau he h_round h_orth h_fp h_tau hk_bits
+
+example :
+    let x16 : Nat := 15450
+    let hiByte : Nat := x16 / 256
+    let loByte : Nat := x16 % 256
+    let sL : Nat → Int := fun i => if i % 2 = 0 then 1 else -1
+    let sR : Nat → Int := fun i => if i < 2 then 1 else -1
+    let xVec : Nat → Int := fun r => match r with
+      | 0 => 3 | 1 => -2 | 2 => 5 | 3 => 1 | 4 => -4 | 5 => 7 | 6 => -1 | _ => 2
+    let D : Nat → Nat → Int := fun j i => if j = i then 1 else 0
+    let k_hat : Nat → Int := fun j => match j with | 0 => 2 | 1 => -1 | 2 => 3 | _ => 4
+    let c_hat : Nat → Int := fun i => if i = 0 then 3 else -2
+    let delta : Nat → Int := fun i => if i = 0 then 1 else -1
+    let r_orth : Nat → Int := fun j => match j with | 0 => 0 | 1 => 0 | 2 => 2 | _ => -1
+    let k : Nat → Int := KeyWiCert.vecAdd k_hat (KeyWiCert.vecAdd (KeyWiCert.recon 2 D (KeyWiCert.vecAdd c_hat delta)) r_orth)
+    let q : Nat → Int := fun j => match j with | 0 => 2 | 1 => 1 | 2 => 1 | _ => -2
+    (xor (xor true false) false = true ∧ xor (xor true true) true = true ∧ xor (xor false true) true = false)
+    ∧ (hiByte = 60 ∧ loByte = 90 ∧ hiByte * 256 + loByte = x16)
+    ∧ KeyWiCert.sumN (fun r => ZipBackLithe.hadamard 2 r 1 * ZipBackLithe.hadamard 2 r 1) 4 = 4
+    ∧ KeyWiCert.sumN (fun r => ZipBackLithe.hadamard 2 r 1 * ZipBackLithe.hadamard 2 r 3) 4 = 0
+    ∧ KeyWiCert.sumN (fun r => ZipBackLithe.twinSignedHadamard 2 sL sR r 5 * ZipBackLithe.twinSignedHadamard 2 sL sR r 5) 8 = 4
+    ∧ KeyWiCert.sumN (fun r => ZipBackLithe.twinSignedHadamard 2 sL sR r 1 * ZipBackLithe.twinSignedHadamard 2 sL sR r 5) 8 = 0
+    ∧ ZipBackLithe.matVec 8 (ZipBackLithe.twinSignedHadamard 2 sL sR) (ZipBackLithe.rotateHalf 4 xVec) 2
+      = ZipBackLithe.rotateHalf 4 (ZipBackLithe.matVec 8 (ZipBackLithe.twinSignedHadamard 2 sL sR) xVec) 2
+    ∧ KeyWiCert.absInt (KeyWiCert.dotN 4 q k - ZipBackLithe.fusedLogit 4 2 D q k_hat c_hat k 6 8) ≤ 8
+    ∧ KeyWiCert.absInt (KeyWiCert.dotN 4 q k - ZipBackLithe.fusedLogit 4 2 D q k_hat c_hat k 10 8) = 0 :=
+  ZipBackLithe.zipback_lithe_concrete_non_vacuity_witness
+
+/-- info: 'ZipBackLithe.zipback_xor_residual_roundtrip_exact' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ZipBackLithe.zipback_xor_residual_roundtrip_exact
+
+/-- info: 'ZipBackLithe.zipback_bitplane_split_exact' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ZipBackLithe.zipback_bitplane_split_exact
+
+/-- info: 'ZipBackLithe.zipback_fallback_lane_exact' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ZipBackLithe.zipback_fallback_lane_exact
+
+/-- info: 'ZipBackLithe.lithe_hadamard_ortho_exact' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ZipBackLithe.lithe_hadamard_ortho_exact
+
+/-- info: 'ZipBackLithe.lithe_twin_sign_ortho_exact' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ZipBackLithe.lithe_twin_sign_ortho_exact
+
+/-- info: 'ZipBackLithe.fused_keywi_zipback_soundness_gate' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs (whitespace := lax) in
+#print axioms ZipBackLithe.fused_keywi_zipback_soundness_gate
+
+/-- info: 'ZipBackLithe.zipback_lithe_concrete_non_vacuity_witness' does not depend on any axioms -/
+#guard_msgs (whitespace := lax) in
+#print axioms ZipBackLithe.zipback_lithe_concrete_non_vacuity_witness
 
 end SphereLUT.Challenge

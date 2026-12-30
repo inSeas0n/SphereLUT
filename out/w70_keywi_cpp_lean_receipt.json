@@ -1,0 +1,126 @@
+{
+  "schema_version": "w70.keywi_cpp_lean.v2",
+  "arxiv_reference": "arXiv:2612.31856",
+  "device": "cpu_0B_gpu",
+  "compiler": "msvc_cl_avx512",
+  "avx512_enabled": true,
+  "kFp32UlpGuard": 1.6e-05,
+  "wire_layout": {
+    "struct": "spherelut::keywi::KeyWiMeta16",
+    "sizeof_bytes": 13,
+    "alignof_bytes": 1,
+    "fp16_key_bytes": 256
+  },
+  "lean": {
+    "toolchain": "leanprover/lean4:v4.36.0",
+    "lake_build_rc": 0,
+    "t8_theorem_count": 6,
+    "t8_axioms": {
+      "KeyWiCert.keywi_ortho_decomp_exact": [
+        "propext",
+        "Quot.sound"
+      ],
+      "KeyWiCert.keywi_l1_rounding_bound_sound": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "KeyWiCert.keywi_cauchy_schwarz_sq_bound": [
+        "propext",
+        "Classical.choice",
+        "Quot.sound"
+      ],
+      "KeyWiCert.keywi_skip_soundness_gate": [
+        "propext",
+        "Quot.sound"
+      ],
+      "KeyWiCert.keywi_rope_phase_closed_invariance": [
+        "propext",
+        "Quot.sound"
+      ],
+      "KeyWiCert.keywi_concrete_non_vacuity_witness": []
+    },
+    "zero_forbidden_axioms": true,
+    "neg_controls_failed_count": 4,
+    "neg_controls_total": 4,
+    "neg_controls": {
+      "neg/neg_keywi_01_drop_orth_residual.lean": 1,
+      "neg/neg_keywi_02_weaken_rounding_bound.lean": 1,
+      "neg/neg_keywi_03_wrong_rope_j_sign.lean": 1,
+      "neg/neg_keywi_04_skip_above_tau.lean": 1
+    }
+  },
+  "cpp_parity_and_soundness": {
+    "total_pairs_verified": 49152,
+    "ez2_shifted_plus_adversarial_pairs": 32768,
+    "ez3_shifted_pairs": 16384,
+    "total_soundness_violations": 0,
+    "total_false_skips": 0,
+    "max_abs_diff_geom_ez2": 2.7654724688019883e-07,
+    "max_abs_diff_round_ez2": 5.19225319683958e-09,
+    "max_abs_diff_orth_ez2": 2.1900376800942922e-07,
+    "max_abs_diff_shift_ez2": 3.0247630872226594e-08,
+    "max_abs_diff_corr_ez2": 7.122735237863331e-05,
+    "min_slack_corr_ez2": 4.055912229183889e-06,
+    "max_abs_diff_geom_ez3": 1.2030158957898607e-07,
+    "max_abs_diff_corr_ez3": 5.17218680364806e-05,
+    "max_avx512_vs_scalar_eps": 0.0,
+    "max_avx512_vs_scalar_shift": 4e-08,
+    "max_avx512_vs_scalar_u": 0.0,
+    "max_avx512_vs_scalar_qorth": 0.0,
+    "skip_mismatch_vs_python_ez2": 0,
+    "cpp_unsound_extra_skips_vs_python_ez2": 0,
+    "edge_regressions": {
+      "subthreshold_ue5m3_sweep_ok": true,
+      "subthreshold_e2e_ok": true,
+      "overflow_fail_closed_ok": true,
+      "walsh_cancel_ok": true,
+      "nan_inf_fail_closed_ok": true,
+      "walsh_violations_scalar": 0,
+      "walsh_violations_avx512": 0,
+      "walsh_max_avx_vs_scalar_u": 1e-08,
+      "walsh_max_avx_vs_scalar_eps": 0.0
+    },
+    "hard_negative_mutants_caught": 4,
+    "hard_negative_mutants": {
+      "drop_eps_orth_violations": 23557,
+      "halve_s_c_violations": 2295,
+      "wrong_q_orth_violations": 16,
+      "inverted_skip_false_skips": 5
+    }
+  },
+  "paired_cpu_microbench_ez2_shifted_tau_0p45": {
+    "bench_iters": 300,
+    "keywi_avx512_ns_per_key": 5.16184489,
+    "keywi_avx512_mkeys_per_sec": 193.72918432,
+    "keywi_scalar_ns_per_key": 18.98337809,
+    "keywi_scalar_mkeys_per_sec": 52.67766333,
+    "band_cs_ns_per_key": 1.8320109,
+    "band_cs_mkeys_per_sec": 545.84827923,
+    "avx512_speedup_vs_scalar": 3.67763435,
+    "skip_rate_keywi": 0.47320557,
+    "skip_rate_band_cs": 0.0904541,
+    "lift_pp_keywi_vs_band_cs": 38.27514648,
+    "net_dram_bytes_per_key_keywi": 178.859375,
+    "net_dram_bytes_per_key_band_cs": 269.84375,
+    "dram_bytes_saved_pct": 33.71742907,
+    "sink": 5135165
+  },
+  "paired_cpu_microbench_ez3_shifted_tau_0p45": {
+    "bench_iters": 100,
+    "keywi_avx512_ns_per_key": 7.81048584,
+    "keywi_avx512_mkeys_per_sec": 128.03300851,
+    "keywi_scalar_ns_per_key": 27.44006348,
+    "keywi_scalar_mkeys_per_sec": 36.44306438,
+    "band_cs_ns_per_key": 1.82751465,
+    "band_cs_mkeys_per_sec": 547.19123639,
+    "avx512_speedup_vs_scalar": 3.51323388,
+    "skip_rate_keywi": 0.58111572,
+    "skip_rate_band_cs": 0.16809082,
+    "lift_pp_keywi_vs_band_cs": 41.30249023,
+    "net_dram_bytes_per_key_keywi": 166.234375,
+    "net_dram_bytes_per_key_band_cs": 262.96875,
+    "dram_bytes_saved_pct": 36.78550208,
+    "sink": 2227205
+  }
+}
