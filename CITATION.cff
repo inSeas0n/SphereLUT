@@ -4,8 +4,11 @@ title: "SphereLUT & Dual-Bent K(4): Dequantization-Free Lattice-Native LLM Runti
 type: software
 version: "2.5.0"
 date-released: "2026-12-30"
-doi: "10.5281/zenodo.25168960"
+doi: "10.5281/zenodo.25789009"
 identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25789009"
+    description: "Zenodo archival DOI for v2.5.0 release"
   - type: doi
     value: "10.5281/zenodo.25168960"
     description: "Zenodo concept DOI representing all versions (latest release)"
