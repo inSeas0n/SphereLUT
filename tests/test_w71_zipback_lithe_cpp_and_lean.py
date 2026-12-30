@@ -1898,9 +1898,14 @@ def test_cpp20_zipback_lithe_parity_soundness_mutants_and_receipt(
         "paired_cpu_microbench_ez2_shifted_tau_0p45": cpp_bench["bench"],
         "paired_cpu_microbench_ez3_shifted_tau_0p45": cpp_ez3["bench"],
     }
-    RECEIPT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp_receipt = RECEIPT_PATH.with_suffix(".json.tmp")
+    target_receipt = (
+        RECEIPT_PATH
+        if os.environ.get("SPHERELUT_WRITE_RECEIPT") == "1"
+        else (tmp_path / RECEIPT_PATH.name)
+    )
+    target_receipt.parent.mkdir(parents=True, exist_ok=True)
+    tmp_receipt = target_receipt.with_suffix(".json.tmp")
     tmp_receipt.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8", newline="\n")
-    tmp_receipt.replace(RECEIPT_PATH)
-    assert RECEIPT_PATH.is_file()
-    assert b"\r\n" not in RECEIPT_PATH.read_bytes()
+    tmp_receipt.replace(target_receipt)
+    assert target_receipt.is_file()
+    assert b"\r\n" not in target_receipt.read_bytes()

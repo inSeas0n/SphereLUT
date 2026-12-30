@@ -1747,9 +1747,14 @@ def test_w73_crc32_zipback_gqa_parity_and_abba_perf_receipt(
             },
         },
     }
-    RECEIPT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp_receipt = RECEIPT_PATH.with_suffix(".json.tmp")
+    target_receipt = (
+        RECEIPT_PATH
+        if os.environ.get("SPHERELUT_WRITE_RECEIPT") == "1"
+        else (tmp_path / RECEIPT_PATH.name)
+    )
+    target_receipt.parent.mkdir(parents=True, exist_ok=True)
+    tmp_receipt = target_receipt.with_suffix(".json.tmp")
     tmp_receipt.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8", newline="\n")
-    tmp_receipt.replace(RECEIPT_PATH)
-    assert RECEIPT_PATH.is_file()
-    assert b"\r" not in RECEIPT_PATH.read_bytes()
+    tmp_receipt.replace(target_receipt)
+    assert target_receipt.is_file()
+    assert b"\r" not in target_receipt.read_bytes()

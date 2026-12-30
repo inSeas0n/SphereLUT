@@ -51,7 +51,11 @@ from tests.test_v23_ezkv_cuda_and_cpu import _find_nvrtc_dll  # noqa: E402
 CLI_EXE = Path(os.environ.get("SPHERELUT_CLI_BIN") or (REPO_ROOT / "runtime" / "build" / "spherelut-cli.exe"))
 CU_SRC = REPO_ROOT / "runtime" / "spherelut_sm89_decode.cu"
 DEFAULT_OUT = REPO_ROOT / "results" / "v2_4" / "v240_tiled_prefill_ab.json"
-MAIN_RESULTS_FALLBACK = Path(r"C:\Antigravity\SphereLUT\results")
+MAIN_RESULTS_FALLBACK = (
+    Path(os.environ["SPHERELUT_RESULTS_DIR"])
+    if os.environ.get("SPHERELUT_RESULTS_DIR")
+    else (REPO_ROOT / "results")
+)
 
 
 def _resolve_asset(rel_under_results: str) -> Path:
