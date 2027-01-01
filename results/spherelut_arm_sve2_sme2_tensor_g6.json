@@ -1,0 +1,42 @@
+{
+  "ok": true,
+  "cross_arch_parity": {
+    "lut16_100k_exact": true,
+    "k4_bmopa_2048d_exact": true,
+    "int8_smopa_512d_exact": true
+  },
+  "desktop_ryzen9800x3d": {
+    "arch": "x86_64",
+    "sme2_bmopa_active": false,
+    "sme2_smopa_active": false,
+    "checksum_lut16_100k": "0x1db2826fc2f2812d",
+    "checksum_k4_bmopa_2048d": "0x61f06ffb38e3267d",
+    "checksum_int8_smopa_512d": "0x7581181a20a44e6d",
+    "lut16_mismatches": 0,
+    "k4_bmopa_mismatches": 0,
+    "int8_smopa_mismatches": 0,
+    "lut16_scalar_mvps": 368.07,
+    "lut16_sve2_mvps": 368.46,
+    "k4_bmopa_2048d_gops": 325.27,
+    "k4_bmopa_speedup_vs_scalar": 1.0,
+    "int8_smopa_512d_gops": 19.91,
+    "int8_smopa_speedup_vs_scalar": 0.99
+  },
+  "fold_tensor_g6": {
+    "arch": "aarch64",
+    "sme2_bmopa_active": true,
+    "sme2_smopa_active": true,
+    "checksum_lut16_100k": "0x1db2826fc2f2812d",
+    "checksum_k4_bmopa_2048d": "0x61f06ffb38e3267d",
+    "checksum_int8_smopa_512d": "0x7581181a20a44e6d",
+    "lut16_mismatches": 0,
+    "k4_bmopa_mismatches": 0,
+    "int8_smopa_mismatches": 0,
+    "lut16_scalar_mvps": 141.67,
+    "lut16_sve2_mvps": 1401.34,
+    "k4_bmopa_2048d_gops": 3564.94,
+    "k4_bmopa_speedup_vs_scalar": 20.9,
+    "int8_smopa_512d_gops": 660.39,
+    "int8_smopa_speedup_vs_scalar": 31.71
+  }
+}
