@@ -770,6 +770,105 @@ int main() {
             });
     }
 
+    // Heterogeneous Fused Pipeline: 1 Prime SME2 (cpu6) + 6 Worker SVE2 LUT16 cores (cpu5..cpu0)
+    const int het_workers = std::min(6, std::max(1, online_cores - 1));
+    std::atomic<std::uint64_t> het_mismatches{0};
+
+    auto run_het_window = [&](auto&& prime_step, auto&& prime_verify, double prime_ops_per_iter, bool prime_fast,
+                              double& out_prime_gops, double& out_worker_mvps, double& out_window_ms) {
+        std::atomic<int> ready{0};
+        std::atomic<bool> go{false};
+        std::atomic<bool> stop{false};
+        std::atomic<std::uint64_t> prime_iters{0};
+        std::atomic<std::uint64_t> worker_passes{0};
+        const int batch = prime_fast ? 64 : 4;
+
+        std::thread prime_th([&]() {
+#if defined(__linux__)
+            cpu_set_t mask{};
+            CPU_ZERO(&mask);
+            CPU_SET(sorted_cores[0], &mask);
+            sched_setaffinity(0, sizeof(mask), &mask);
+#endif
+            ready.fetch_add(1, std::memory_order_acq_rel);
+            while (!go.load(std::memory_order_acquire)) {
+            }
+            std::uint64_t iters = 0;
+            while (!stop.load(std::memory_order_relaxed)) {
+                for (int b = 0; b < batch; ++b) prime_step();
+                iters += static_cast<std::uint64_t>(batch);
+            }
+            prime_iters.store(iters, std::memory_order_relaxed);
+            std::uint64_t bad = prime_verify();
+            if (bad) het_mismatches.fetch_add(bad, std::memory_order_relaxed);
+        });
+
+        std::vector<std::thread> workers;
+        workers.reserve(static_cast<std::size_t>(het_workers));
+        for (int w = 0; w < het_workers; ++w) {
+            workers.emplace_back([&, w]() {
+#if defined(__linux__)
+                const std::size_t core_idx = static_cast<std::size_t>((w + 1) < online_cores ? (w + 1) : (online_cores - 1));
+                cpu_set_t mask{};
+                CPU_ZERO(&mask);
+                CPU_SET(sorted_cores[core_idx], &mask);
+                sched_setaffinity(0, sizeof(mask), &mask);
+#endif
+                auto& llut = mc_lut_bufs[static_cast<std::size_t>(w)];
+                ready.fetch_add(1, std::memory_order_acq_rel);
+                while (!go.load(std::memory_order_acquire)) {
+                }
+                std::uint64_t passes = 0;
+                while (!stop.load(std::memory_order_relaxed)) {
+                    lut16_sve2(idx.data(), lut16, llut.data(), N);
+                    ++passes;
+                }
+                worker_passes.fetch_add(passes, std::memory_order_relaxed);
+                std::uint64_t bad = 0;
+                for (std::size_t i = 0; i < N; ++i) {
+                    if (llut[i] != lut_s[i]) ++bad;
+                }
+                if (bad) het_mismatches.fetch_add(bad, std::memory_order_relaxed);
+            });
+        }
+
+        while (ready.load(std::memory_order_acquire) < (1 + het_workers)) {
+            std::this_thread::yield();
+        }
+        const auto tw0 = std::chrono::steady_clock::now();
+        go.store(true, std::memory_order_release);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        stop.store(true, std::memory_order_release);
+        prime_th.join();
+        for (auto& th : workers) th.join();
+        const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - tw0).count();
+        out_window_ms = dt * 1e3;
+        out_prime_gops = (static_cast<double>(prime_iters.load()) * prime_ops_per_iter) / dt / 1e9;
+        out_worker_mvps = (static_cast<double>(worker_passes.load()) * static_cast<double>(N)) / dt / 1e6;
+    };
+
+    alignas(64) std::int32_t het_k4_out[1024]{};
+    double het_k4_gops = 0.0, het_k4_lut_mvps = 0.0, het_k4_ms = 0.0;
+    run_het_window(
+        [&]() { k4_dual_tile16x64_bmopa_sme2(k4_a, k4_b4, N_K4_BLK, het_k4_out); },
+        [&]() {
+            std::uint64_t bad = 0;
+            for (std::size_t i = 0; i < 1024; ++i) if (het_k4_out[i] != k4_64_s[i]) ++bad;
+            return bad;
+        },
+        k4_64_ops, sme_bmopa, het_k4_gops, het_k4_lut_mvps, het_k4_ms);
+
+    alignas(64) std::int32_t het_i8_out[1024]{};
+    double het_i8_gops = 0.0, het_i8_lut_mvps = 0.0, het_i8_ms = 0.0;
+    run_het_window(
+        [&]() { smopa_int8_tile16x64_sme2(i8_a, i8_b4, N_INT8_K, het_i8_out); },
+        [&]() {
+            std::uint64_t bad = 0;
+            for (std::size_t i = 0; i < 1024; ++i) if (het_i8_out[i] != i8_64_s[i]) ++bad;
+            return bad;
+        },
+        i8_64_ops, sme_smopa, het_i8_gops, het_i8_lut_mvps, het_i8_ms);
+
     const double lut_s_mvps = (static_cast<double>(N) * REPS_LUT) / dt_lut_s / 1e6;
     const double lut_v_mvps = (static_cast<double>(N) * REPS_LUT) / dt_lut_v / 1e6;
     const double k4_gops = (256.0 * static_cast<double>(N_K4_BLK) * 32.0 * 2.0) / dt_k4_v / 1e9;
@@ -777,6 +876,7 @@ int main() {
     const double i8_gops = (256.0 * static_cast<double>(N_INT8_K) * 4.0 * 2.0) / dt_i8_v / 1e9;
     const double i8_64_gops = i8_64_ops / dt_i8_64_v / 1e9;
     const std::uint64_t total_mc_bad = mc_mismatches.load();
+    const std::uint64_t total_het_bad = het_mismatches.load();
 
     std::printf("{\n");
 #if defined(__aarch64__)
@@ -815,11 +915,24 @@ int main() {
                 mc_k4_gops[0], mc_k4_gops[1], mc_k4_gops[2], mc_k4_gops[3]);
     std::printf("  \"multicore_int8_smopa_16x64_gops\": {\"t1\": %.2f, \"t2\": %.2f, \"t4\": %.2f, \"tmax\": %.2f},\n",
                 mc_i8_gops[0], mc_i8_gops[1], mc_i8_gops[2], mc_i8_gops[3]);
-    std::printf("  \"multicore_lut16_sve2_mvps\": {\"t1\": %.2f, \"t2\": %.2f, \"t4\": %.2f, \"tmax\": %.2f}\n",
+    std::printf("  \"multicore_lut16_sve2_mvps\": {\"t1\": %.2f, \"t2\": %.2f, \"t4\": %.2f, \"tmax\": %.2f},\n",
                 mc_lut_mvps[0], mc_lut_mvps[1], mc_lut_mvps[2], mc_lut_mvps[3]);
+    std::printf("  \"heterogeneous_fused_pipeline\": {\n");
+    std::printf("    \"prime_sme2_threads\": 1,\n");
+    std::printf("    \"worker_sve2_threads\": %d,\n", het_workers);
+    std::printf("    \"k4_window_ms\": %.1f,\n", het_k4_ms);
+    std::printf("    \"concurrent_k4_bmopa_16x64_gops\": %.2f,\n", het_k4_gops);
+    std::printf("    \"k4_sme2_retention_pct\": %.1f,\n", (k4_64_gops > 0.0) ? (100.0 * het_k4_gops / k4_64_gops) : 0.0);
+    std::printf("    \"concurrent_k4_workers_lut16_mvps\": %.2f,\n", het_k4_lut_mvps);
+    std::printf("    \"int8_window_ms\": %.1f,\n", het_i8_ms);
+    std::printf("    \"concurrent_int8_smopa_16x64_gops\": %.2f,\n", het_i8_gops);
+    std::printf("    \"int8_sme2_retention_pct\": %.1f,\n", (i8_64_gops > 0.0) ? (100.0 * het_i8_gops / i8_64_gops) : 0.0);
+    std::printf("    \"concurrent_int8_workers_lut16_mvps\": %.2f,\n", het_i8_lut_mvps);
+    std::printf("    \"mismatches\": %" PRIu64 "\n", total_het_bad);
+    std::printf("  }\n");
     std::printf("}\n");
 
     const bool ok = (lut_mismatches == 0 && k4_mismatches == 0 && k4_64_mismatches == 0 &&
-                     i8_mismatches == 0 && i8_64_mismatches == 0 && total_mc_bad == 0);
+                     i8_mismatches == 0 && i8_64_mismatches == 0 && total_mc_bad == 0 && total_het_bad == 0);
     return ok ? 0 : 1;
 }

@@ -77,3 +77,10 @@ def test_armv9_spherelut_sme2_live_tensor_g6_receipt() -> None:
     assert arm["int8_smopa_speedup_vs_scalar"] >= 5.0
     assert arm["int8_smopa_16x64_speedup_vs_scalar"] >= 5.0
     assert arm["multicore_lut16_sve2_mvps"]["tmax"] > arm["multicore_lut16_sve2_mvps"]["t1"]
+    het = arm["heterogeneous_fused_pipeline"]
+    assert het["prime_sme2_threads"] == 1
+    assert het["worker_sve2_threads"] == 6
+    assert het["mismatches"] == 0
+    assert het["concurrent_k4_bmopa_16x64_gops"] >= 5000.0
+    assert het["concurrent_int8_smopa_16x64_gops"] >= 1000.0
+    assert het["concurrent_k4_workers_lut16_mvps"] >= 1000.0

@@ -24,16 +24,16 @@
     "int8_smopa_mismatches": 0,
     "int8_smopa_16x64_mismatches": 0,
     "multicore_mismatches": 0,
-    "lut16_scalar_mvps": 332.47,
-    "lut16_sve2_mvps": 339.29,
-    "k4_bmopa_2048d_gops": 275.34,
-    "k4_bmopa_speedup_vs_scalar": 0.85,
-    "k4_bmopa_16x64_2048d_gops": 161.74,
-    "k4_bmopa_16x64_speedup_vs_scalar": 0.94,
-    "int8_smopa_512d_gops": 18.1,
-    "int8_smopa_speedup_vs_scalar": 0.96,
-    "int8_smopa_16x64_512d_gops": 18.67,
-    "int8_smopa_16x64_speedup_vs_scalar": 1.01,
+    "lut16_scalar_mvps": 368.57,
+    "lut16_sve2_mvps": 368.78,
+    "k4_bmopa_2048d_gops": 326.28,
+    "k4_bmopa_speedup_vs_scalar": 1.02,
+    "k4_bmopa_16x64_2048d_gops": 176.44,
+    "k4_bmopa_16x64_speedup_vs_scalar": 1.0,
+    "int8_smopa_512d_gops": 19.99,
+    "int8_smopa_speedup_vs_scalar": 1.0,
+    "int8_smopa_16x64_512d_gops": 20.06,
+    "int8_smopa_16x64_speedup_vs_scalar": 1.0,
     "multicore_threads": [
       1,
       2,
@@ -41,22 +41,35 @@
       16
     ],
     "multicore_k4_bmopa_16x64_gops": {
-      "t1": 169.72,
-      "t2": 341.24,
-      "t4": 678.55,
-      "tmax": 959.18
+      "t1": 170.2,
+      "t2": 342.31,
+      "t4": 404.69,
+      "tmax": 789.0
     },
     "multicore_int8_smopa_16x64_gops": {
-      "t1": 19.9,
-      "t2": 39.69,
-      "t4": 77.97,
-      "tmax": 106.84
+      "t1": 19.91,
+      "t2": 39.18,
+      "t4": 47.97,
+      "tmax": 110.23
     },
     "multicore_lut16_sve2_mvps": {
-      "t1": 361.51,
-      "t2": 731.42,
-      "t4": 1295.47,
-      "tmax": 2439.13
+      "t1": 355.4,
+      "t2": 669.13,
+      "t4": 1258.54,
+      "tmax": 2364.38
+    },
+    "heterogeneous_fused_pipeline": {
+      "prime_sme2_threads": 1,
+      "worker_sve2_threads": 6,
+      "k4_window_ms": 300.7,
+      "concurrent_k4_bmopa_16x64_gops": 134.52,
+      "k4_sme2_retention_pct": 76.2,
+      "concurrent_k4_workers_lut16_mvps": 1533.46,
+      "int8_window_ms": 301.3,
+      "concurrent_int8_smopa_16x64_gops": 16.72,
+      "int8_sme2_retention_pct": 83.3,
+      "concurrent_int8_workers_lut16_mvps": 1629.89,
+      "mismatches": 0
     }
   },
   "fold_tensor_g6": {
@@ -76,16 +89,16 @@
     "int8_smopa_mismatches": 0,
     "int8_smopa_16x64_mismatches": 0,
     "multicore_mismatches": 0,
-    "lut16_scalar_mvps": 96.83,
-    "lut16_sve2_mvps": 2639.29,
-    "k4_bmopa_2048d_gops": 3735.19,
-    "k4_bmopa_speedup_vs_scalar": 20.43,
-    "k4_bmopa_16x64_2048d_gops": 7844.13,
-    "k4_bmopa_16x64_speedup_vs_scalar": 38.52,
-    "int8_smopa_512d_gops": 816.23,
-    "int8_smopa_speedup_vs_scalar": 36.55,
-    "int8_smopa_16x64_512d_gops": 1511.03,
-    "int8_smopa_16x64_speedup_vs_scalar": 63.82,
+    "lut16_scalar_mvps": 102.11,
+    "lut16_sve2_mvps": 2751.77,
+    "k4_bmopa_2048d_gops": 3510.97,
+    "k4_bmopa_speedup_vs_scalar": 19.28,
+    "k4_bmopa_16x64_2048d_gops": 7719.87,
+    "k4_bmopa_16x64_speedup_vs_scalar": 42.09,
+    "int8_smopa_512d_gops": 868.15,
+    "int8_smopa_speedup_vs_scalar": 38.91,
+    "int8_smopa_16x64_512d_gops": 1610.32,
+    "int8_smopa_16x64_speedup_vs_scalar": 72.14,
     "multicore_threads": [
       1,
       2,
@@ -93,22 +106,35 @@
       7
     ],
     "multicore_k4_bmopa_16x64_gops": {
-      "t1": 7792.97,
-      "t2": 3388.19,
-      "t4": 3663.46,
-      "tmax": 4400.55
+      "t1": 7383.46,
+      "t2": 3404.83,
+      "t4": 3753.72,
+      "tmax": 4397.42
     },
     "multicore_int8_smopa_16x64_gops": {
-      "t1": 1397.96,
-      "t2": 998.18,
-      "t4": 1032.35,
-      "tmax": 1264.81
+      "t1": 1423.99,
+      "t2": 1126.64,
+      "t4": 1055.42,
+      "tmax": 1261.11
     },
     "multicore_lut16_sve2_mvps": {
-      "t1": 724.88,
-      "t2": 664.99,
-      "t4": 1346.11,
-      "tmax": 2160.95
+      "t1": 731.51,
+      "t2": 706.54,
+      "t4": 1347.25,
+      "tmax": 2068.13
+    },
+    "heterogeneous_fused_pipeline": {
+      "prime_sme2_threads": 1,
+      "worker_sve2_threads": 6,
+      "k4_window_ms": 300.8,
+      "concurrent_k4_bmopa_16x64_gops": 6370.96,
+      "k4_sme2_retention_pct": 82.5,
+      "concurrent_k4_workers_lut16_mvps": 3646.81,
+      "int8_window_ms": 300.4,
+      "concurrent_int8_smopa_16x64_gops": 1567.78,
+      "int8_sme2_retention_pct": 97.4,
+      "concurrent_int8_workers_lut16_mvps": 3039.98,
+      "mismatches": 0
     }
   }
 }
