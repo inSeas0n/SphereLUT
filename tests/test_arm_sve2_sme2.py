@@ -56,14 +56,24 @@ def test_armv9_spherelut_sme2_live_tensor_g6_receipt() -> None:
     assert data["ok"] is True
     assert data["cross_arch_parity"]["lut16_100k_exact"] is True
     assert data["cross_arch_parity"]["k4_bmopa_2048d_exact"] is True
+    assert data["cross_arch_parity"]["k4_bmopa_16x64_2048d_exact"] is True
     assert data["cross_arch_parity"]["int8_smopa_512d_exact"] is True
+    assert data["cross_arch_parity"]["int8_smopa_16x64_512d_exact"] is True
 
     arm = data["fold_tensor_g6"]
     assert arm["arch"] == "aarch64"
+    assert arm["online_cores"] >= 4
+    assert arm["sme2_cores_verified"] >= 1
     assert arm["sme2_bmopa_active"] is True
     assert arm["sme2_smopa_active"] is True
     assert arm["lut16_mismatches"] == 0
     assert arm["k4_bmopa_mismatches"] == 0
+    assert arm["k4_bmopa_16x64_mismatches"] == 0
     assert arm["int8_smopa_mismatches"] == 0
+    assert arm["int8_smopa_16x64_mismatches"] == 0
+    assert arm["multicore_mismatches"] == 0
     assert arm["k4_bmopa_speedup_vs_scalar"] >= 5.0
+    assert arm["k4_bmopa_16x64_speedup_vs_scalar"] >= 5.0
     assert arm["int8_smopa_speedup_vs_scalar"] >= 5.0
+    assert arm["int8_smopa_16x64_speedup_vs_scalar"] >= 5.0
+    assert arm["multicore_lut16_sve2_mvps"]["tmax"] > arm["multicore_lut16_sve2_mvps"]["t1"]
